@@ -138,6 +138,30 @@ def test_parameters_queue_limit_and_cancel(api):
     assert all((p["num_frames"] - 5) % 17 == 0 for p in presets)
 
 
+@pytest.mark.parametrize("preset_id,width,height", [
+    ("preview", 768, 512), ("standard", 960, 544), ("hd", 1344, 768),
+])
+def test_preset_dimensions_are_advertised_and_persisted(api, preset_id, width, height):
+    client, app = api
+    login(client)
+    presets = {preset["id"]: preset for preset in client.get("/api/presets").json()["presets"]}
+    assert set(presets) == {"preview", "standard", "hd"}
+    fields = ("width", "height", "num_frames", "fps")
+    expected = (width, height, 124, 24)
+    assert tuple(presets[preset_id][field] for field in fields) == expected
+    response = create_job(client, preset_id=preset_id, seed=42)
+    assert response.status_code == 201
+    job = response.json()
+    stored = app.state.database.job(job["id"])
+    fetched = client.get(f"/api/jobs/{job['id']}").json()
+    for record in (job, stored, fetched):
+        assert record["preset_id"] == preset_id
+        assert tuple(record[field] for field in fields) == expected
+    with app.state.database.connection() as connection:
+        ledger = connection.execute("SELECT preset_id FROM usage_ledger WHERE job_id=?", (job["id"],)).fetchone()
+        assert ledger["preset_id"] == preset_id
+
+
 def image_bytes():
     output = io.BytesIO()
     image = Image.new("RGB", (100, 50), "#0f8080")

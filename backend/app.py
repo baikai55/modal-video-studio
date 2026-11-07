@@ -43,7 +43,7 @@ class LoginBody(BaseModel):
 class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=2000)
-    preset_id: Literal["preview", "standard"]
+    preset_id: Literal["preview", "standard", "hd"]
     seed: Annotated[StrictInt, Field(ge=0, le=2147483647)] | None = None
     input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 

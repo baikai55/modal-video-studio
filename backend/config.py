@@ -139,4 +139,13 @@ PRESETS = [
         "fps": 24,
         "description": "约 5.2 秒，更多画面细节，显存和等待时间更高。",
     },
+    {
+        "id": "hd",
+        "label": "高清短片",
+        "width": 1344,
+        "height": 768,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "约 5.2 秒，更高分辨率，等待时间可能更长。",
+    },
 ]

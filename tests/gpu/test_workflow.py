@@ -50,6 +50,20 @@ def test_two_graphs_are_independent_and_standard_keeps_base():
     assert by_type(standard, "BasicScheduler")[0]["inputs"]["steps"] == 20
 
 
+@pytest.mark.parametrize("with_image", [False, True])
+def test_hd_preserves_canvas_frames_and_optional_first_frame(with_image):
+    payload = request(width=1344, height=768)
+    if with_image:
+        payload["image_base64"] = png()
+    graph = build_workflow(payload, image_name="job-123.png" if with_image else None)
+    inputs = by_type(graph, "MiniMaxH3ImageToVideo")[0]["inputs"]
+    assert (inputs["width"], inputs["height"], inputs["length"]) == (1344, 768, 124)
+    assert ("first_frame" in inputs) is with_image
+    assert "last_frame" not in inputs
+    assert by_type(graph, "BasicScheduler")[0]["inputs"]["steps"] == 20
+    assert by_type(graph, "CreateVideo")[0]["inputs"]["fps"] == 24
+
+
 def test_image_uses_core_first_frame_and_only_normalized_filename():
     graph = build_workflow(request(image_base64=png()), image_name="job-123.png")
     condition = by_type(graph, "MiniMaxH3ImageToVideo")[0]["inputs"]
@@ -75,7 +89,7 @@ def test_fast_is_explicit_eight_steps_and_rejects_image():
     {"job_id": "../escape"}, {"job_id": "x/y"}, {"job_id": "x\\y"},
     {"prompt": "  "}, {"prompt": "x" * 2001}, {"seed": True}, {"seed": -1},
     {"seed": 2147483648}, {"width": 960.0}, {"num_frames": 121},
-    {"num_frames": 107}, {"fps": 30}, {"width": 1344, "height": 768},
+    {"num_frames": 107}, {"fps": 30}, {"width": 1920, "height": 1088},
     {"image_base64": ""}, {"image_base64": 5}, {"arbitrary_workflow": {}},
 ])
 def test_invalid_parameters_do_not_build_graph(updates):

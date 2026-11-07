@@ -10,14 +10,14 @@
 
 ## 工作台
 - `GET /api/status` → `{provider:"modal"|"fake", configured:boolean, model:string, gpu:string, max_concurrent:1, active_jobs:number, queued_jobs:number, output_bytes:number, message:string}`。configured 只表示后端所需配置存在，不代表 GPU 实测成功。
-- `GET /api/presets` → `{presets:[{id:"preview"|"standard",label:string,width:number,height:number,num_frames:number,fps:24,description:string}],model:string}`。H3 采用 17k+5 帧数网格，两档均为124帧（约5.2秒），preview=768x512、standard=960x544。
+- `GET /api/presets` → `{presets:[{id:"preview"|"standard"|"hd",label:string,width:number,height:number,num_frames:number,fps:24,description:string}],model:string}`。H3 采用 17k+5 帧数网格，三档均为124帧（约5.2秒），preview=768x512、standard=960x544、hd=1344x768。
 
 ## 上传
 - `POST /api/uploads` multipart `file` → `{id:string,url:string,width:number,height:number}`。只接收 PNG/JPEG/WebP，最大 10MiB，解码校验。
 - `GET /api/uploads/{id}` → 登录保护的图片响应。
 
 ## 任务
-- `POST /api/jobs` JSON `{prompt:string,preset_id:"preview"|"standard",seed:number|null,input_id:string|null}` → Job，HTTP 201。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
+- `POST /api/jobs` JSON `{prompt:string,preset_id:"preview"|"standard"|"hd",seed:number|null,input_id:string|null}` → Job，HTTP 201。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
 - `GET /api/jobs?limit=30` → `{jobs:Job[]}`（最新在前）。
 - `GET /api/jobs/{id}` → Job。
 - `POST /api/jobs/{id}/cancel` → Job。排队任务可取消，运行任务明确返回不支持即时取消，避免承诺停止计费。

@@ -27,7 +27,7 @@ DIFFUSION_MODELS = {
     "base": ("Comfy-Org/MiniMax-H3", "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
     "fast": ("FastVideo/FastVideo-FastH3-Comfy", "diffusion_models/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors"),
 }
-PRESETS = {(768, 512, 124, 24), (960, 544, 124, 24)}
+PRESETS = {(768, 512, 124, 24), (960, 544, 124, 24), (1344, 768, 124, 24)}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 JOB_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")

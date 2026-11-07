@@ -145,16 +145,16 @@ button svg, a svg { flex-shrink: 0; }
 .upload-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; background: #f6f5f1db; color: #5c5b57; font-size: 12px; }
 .preset-fieldset { border: 0; margin: 0 0 16px; padding: 0; min-width: 0; }
 .preset-fieldset legend { margin-bottom: 10px; }
-.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
-.preset-option { position: relative; padding: 11px 11px 10px; border: 1px solid #e4e3df; border-radius: 7px; cursor: pointer; color: #787773; transition: background .15s, border .15s; }
+.preset-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.preset-option { position: relative; min-width: 0; padding: 11px 11px 10px; border: 1px solid #e4e3df; border-radius: 7px; cursor: pointer; color: #787773; transition: background .15s, border .15s; }
 .preset-option:hover { border-color: #898884; }
 .preset-option.selected { border-color: #91908c; background: #f8f7f3; }
 .preset-option:focus-within { outline: 3px solid #b7473544; outline-offset: 2px; }
 .preset-option input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .preset-title { display: flex; align-items: center; justify-content: space-between; color: #605f5b; font-size: 12px; gap: 5px; }
-.radio-dot { width: 13px; height: 13px; border-radius: 50%; border: 1px solid #cccbc7; display: grid; place-items: center; }
+.radio-dot { flex-shrink: 0; width: 13px; height: 13px; border-radius: 50%; border: 1px solid #cccbc7; display: grid; place-items: center; }
 .selected .radio-dot { color: white; background: #6e6d69; border-color: #6e6d69; }
-.preset-spec { display: flex; flex-direction: column; gap: 4px; font-size: 11px; margin-top: 9px; color: #81807c; }
+.preset-spec { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; margin-top: 7px; color: #81807c; }
 .preset-spec > span { color: #898884; }
 .preset-description { margin: 9px 0 0; color: #82817d; font-size: 11px; line-height: 1.7; }
 .preset-placeholder { grid-column: 1/-1; padding: 18px; font-size: 12px; text-align: center; background: #f7f6f2; color: #807f7b; border-radius: 7px; }

@@ -2,14 +2,14 @@
 
 ## 当前阶段
 
-2026-11-08：用户要求的高清档hd已上线并完成L40S真实图生验收：1344×768、124帧/24fps，保留preview与standard。71项离线测试、前端构建、Chrome桌面与390×844手机布局、线上认证/Range/下载检查通过。高清成片有明确向前推进运动，浏览器完整播放成功；Modal官方页面确认任务结束后GPU缩至零。
+2026-11-08：按用户要求将Modal实际空闲缩容窗口与新任务空闲预留同步从60秒改为5秒，均已部署。71项离线测试通过，线上配置为5秒，6条已有用量记录的历史金额与预留保持原值；本次配置变更未提交GPU生成任务。此前高清档1344×768、124帧/24fps已完成真实图生和动态验收。
 
 ## 生产环境
 
 - 本地项目：H:\github\modal-video-studio；本地命令使用PowerShell 7。
 - 站点：https://video.yueming.uk；Oracle Ubuntu ARM目录 /opt/modal-video-studio，容器仅绑定127.0.0.1:8328，经既有Cloudflare Tunnel访问。未改动其它服务。
 - React/TypeScript + FastAPI + SQLite，中文手机工作台、单用户登录、图片上传、持久化排队、播放、下载与历史管理。
-- Modal App modal-video-studio，H3基础FL2VA pruned INT8 ConvRot，官方固定ComfyUI工作流20步，L40S单卡。min0/max1，空闲60秒缩容，不自动重试生成。
+- Modal App modal-video-studio，H3基础FL2VA pruned INT8 ConvRot，官方固定ComfyUI工作流20步，L40S单卡。min0/max1，scaledown_window=5，不自动重试生成。5秒是空闲窗口配置，不保证严格第5秒停止计费。
 - 4个权重共40,073,842,159字节，固定HF revision 54472221d27c695fca9621b0c3ed52f06c4af707，存放Modal Volume，Oracle不下载权重。
 - Modal授权有效期90天；凭据只在ignored work/和服务器0600 .env，源码与文档无真实密码/token。
 
@@ -24,6 +24,7 @@
 - 第三条完成后，Modal实时统计确认backlog=0、num_total_runners=0、num_running_inputs=0，GPU已缩至零。
 - 高清档部署首次SSH连接超时，后以单条SSH连接传送排除私密文件的源码包并完成构建，健康检查成功；未覆盖生产.env。三档按单列卡片展示，手机无水平溢出。浏览器曾复用旧首页资源，重新加载新页面后确认CSS为index-CqQhndJU.css。
 - 高清任务完成后重新验证受保护资源的401、视频Range206、完整MP4下载与文件长度，Chrome读取1344×768/5.167秒并播放到ended=true。Modal官方页面显示Containers:0 live、Calls:0 running。
+- 5秒变更通过SDK只读回查generate.autoscaler.settings()，返回scaledown_window=5、max_containers=1；current_stats中backlog/num_total_runners/num_running_inputs均为0。网站/api/usage返回rates.idle_reserve_seconds=5，旧记录保留60秒预留；认证、已有成片Range与原图读取再验收通过。生产.env仅更新MVS_IDLE_RESERVE_SECONDS，旧配置已备份在服务器backups；本地ignored work/server.env同步更新。
 
 ## 真实生成记录
 
@@ -49,8 +50,9 @@ Modal官方短时图在高清运行期01:41采样显示GPU memory为39.54GiB；�
 - 已上线顶部“余额与用量”：Modal公开SDK账单、每月免费额度参考余量、项目即时估算、逐任务分段耗时与费用。
 - 服务启动只指ComfyUI进程启动，不是完整平台冷启动；工作流生成包含权重加载、编码、采样、解码。云容器引导、等待、CPU准备等无法精确归入每条任务。
 - GPU/CPU/内存参考费率为$1.95/GPU小时、$0.0473/物理核小时、$0.008/GiB小时；配置8核64GiB，合计$0.000789/秒。
-- 每个可识别容器仅最后一次已计量任务预留60秒空闲，单独标为估算；删除作品不删除用量台账。首条旧记录缺失字段仍显示未记录。
+- 新任务按5秒空闲预留估算，每个可识别容器仅最后一次已计量任务分配一次，按当前资源请求约$0.003945；此前记录继续使用各自60秒配置。删除作品不删除用量台账。首条旧记录缺失字段仍显示未记录。缩短窗口可能增加下一次冷启动与模型加载，不能只用Comfy进程启动费用对比完整空闲成本。
 - 官方账单5分钟缓存，手动刷新最短30秒；入账有延迟。参考余量不是精确实时余额。最新数字查看线上页面，不以本文历史快照替代。
+- 用户追问实际费用后，02:07查询官方工作区月账单：metered_cost=$1.61704068、credits抵扣$1.56、网络减免$0.05704068、billed_cost=$0。02:11查询官方billing.report(resolution="h")并按本项目App筛选，截至02:00完整小时的项目用量为$1.60589655（抵扣前）。这些是官方报告数据，时间范围与归属不同，不能混成单条视频的实际费用；公开账单API未提供按function_call分摊的金额。
 
 ## 交付与后续
 

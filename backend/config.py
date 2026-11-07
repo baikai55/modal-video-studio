@@ -49,7 +49,7 @@ class Settings:
     memory_usd_per_gib_second: float = 0.008 / 3600
     cpu_cores: float = 8.0
     memory_gib: float = 64.0
-    idle_reserve_seconds: float = 60.0
+    idle_reserve_seconds: float = 5.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -80,7 +80,7 @@ class Settings:
             memory_usd_per_gib_second=float(os.getenv("MVS_MEMORY_USD_PER_GIB_SECOND", str(0.008 / 3600))),
             cpu_cores=float(os.getenv("MVS_CPU_CORES", "8")),
             memory_gib=float(os.getenv("MVS_MEMORY_GIB", "64")),
-            idle_reserve_seconds=float(os.getenv("MVS_IDLE_RESERVE_SECONDS", "60")),
+            idle_reserve_seconds=float(os.getenv("MVS_IDLE_RESERVE_SECONDS", "5")),
         )
 
     def validate(self) -> None:

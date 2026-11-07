@@ -93,13 +93,13 @@ def test_phase_costs_do_not_double_count_total_and_warm_idle_once(database, sett
     by_id = {row["job_id"]: row for row in data["records"]}
     assert by_id[first]["estimated_compute_usd"] == 0.082845
     assert by_id[first]["idle_reserve_seconds"] == 0
-    assert by_id[second]["idle_reserve_seconds"] == 60
-    assert by_id[second]["idle_reserve_usd"] == 0.04734
+    assert by_id[second]["idle_reserve_seconds"] == 5
+    assert by_id[second]["idle_reserve_usd"] == 0.003945
     assert by_id[second]["startup_seconds"] == 0
     assert by_id[second]["is_cold_start"] is False
-    assert data["summary"]["estimated_total_usd"] == 0.161745
+    assert data["summary"]["estimated_total_usd"] == 0.11835
     assert data["summary"]["measured_seconds"] == 145
-    assert data["summary"]["estimated_remaining_usd"] == 29.838255
+    assert data["summary"]["estimated_remaining_usd"] == 29.88165
 
 
 def test_missing_legacy_metrics_stay_unknown_and_failures_count(database, settings):
@@ -170,7 +170,8 @@ def test_delete_job_keeps_usage_ledger_and_migration_is_idempotent(settings):
 
 
 def test_historical_pricing_not_overwritten_by_current_rates(database, settings):
-    seed(database, metrics=full_metrics())
+    legacy = Database(database.path, replace(settings, idle_reserve_seconds=60))
+    old_id = seed(legacy, metrics=full_metrics())
     before = report(database, settings)["summary"]["estimated_total_usd"]
     new_settings = replace(settings, gpu_usd_per_second=1.0)
     reopened = Database(database.path, new_settings)
@@ -178,6 +179,13 @@ def test_historical_pricing_not_overwritten_by_current_rates(database, settings)
     after = report(reopened, new_settings)
     assert after["summary"]["estimated_total_usd"] == before
     assert after["rates"]["gpu_usd_per_second"] == 1.0
+    assert after["rates"]["idle_reserve_seconds"] == 5
+    assert after["records"][0]["idle_reserve_seconds"] == 60
+    assert after["records"][0]["idle_reserve_usd"] == 0.04734
+    new_id = seed(reopened, timestamp="2026-11-07T12:02:00+00:00", metrics=full_metrics(container="b" * 32))
+    records = {row["job_id"]: row for row in report(reopened, new_settings)["records"]}
+    assert records[new_id]["idle_reserve_seconds"] == 5
+    assert records[old_id]["idle_reserve_seconds"] == 60
 
 
 def test_metrics_whitelist_rejects_fake_numbers_and_strings():

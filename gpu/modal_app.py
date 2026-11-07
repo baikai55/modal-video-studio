@@ -103,7 +103,7 @@ def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
     memory=65536,
     min_containers=0,
     max_containers=1,
-    scaledown_window=60,
+    scaledown_window=5,
     timeout=2700,
     volumes={WEIGHTS: weights, OUTPUTS: outputs},
     retries=0,

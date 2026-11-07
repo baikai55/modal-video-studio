@@ -119,11 +119,12 @@ $env:MODAL_H3_PROFILE = 'fast'
 
 ## 成本边界与失败行为
 
-- L40S ×1、8 CPU、64 GiB RAM；`min_containers=0`、`max_containers=1`、单输入并发、空闲约 60 秒缩容。
+- L40S ×1、8 CPU、64 GiB RAM；`min_containers=0`、`max_containers=1`、单输入并发，当前版本按用户要求设置 `scaledown_window=5`。已核对的 Modal SDK 允许 2–3600 秒；这个设置不保证恰好第 5 秒停止计费。
+- 较短的空闲窗口减少保温等待，但后续任务更容易遇到冷启动。新任务按 5 秒计空闲预留，现有资源配置下约 $0.003945；历史任务仍保留当时的 60 秒预留和原估算费用。预留不是实际空闲账单，部署确认见 `docs/STATE.md`。
 - GPU 启动、权重加载、推理、视频处理和缩容前空闲均可能计费；CPU 下载和存储也不是“全部免费”的承诺。
 - 不自动重试生成。请求等待超时或 ComfyUI 异常会终止本容器 ComfyUI 子进程，以免调用端失败后仍隐藏生成。
 - 已完成任务相同 ID/参数可取回原结果；同 ID 改参数会拒绝。不是跨服务的永久 exactly-once 保证。
-- `generation_seconds` 从提交 Comfy graph 到得到实际 MP4，包含模型首次加载；`total_seconds` 从 worker method 开始到完成本地处理，另包括 ComfyUI 初始化。**都不包括 Modal 排队、镜像拉取，也不是账单时间/费用。**
+- `startup_seconds` 只测 ComfyUI 进程启动，不含权重加载；`generation_seconds` 从提交 Comfy graph 到得到实际 MP4，包含模型首次加载；`total_seconds` 从 worker method 开始到完成本地处理，另包括 ComfyUI 初始化。**这些计时不包括 Modal 排队、镜像拉取，也不是账单时间/费用。**
 - ComfyUI 只监听 `127.0.0.1:8188`，使用 `--offline`。浏览器/公网不能直接接触 ComfyUI。
 - 结果写入独立输出 Volume 并 commit 后返回。站点后端取回 MP4；其删除操作是否同步删除远端 Volume 需另行管理，不应误以为本地删除自动清空远端。
 

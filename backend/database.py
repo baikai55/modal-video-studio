@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from .config import Settings
+from .measurements import clean_metrics
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    def __init__(self, path: Path, settings: Settings | None = None):
+        self.path = path
+        self.settings = settings or Settings()
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        connection = sqlite3.connect(self.path, timeout=15)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=15000")
+        try:
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def initialize(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS uploads (
+                    id TEXT PRIMARY KEY, path TEXT NOT NULL, width INTEGER NOT NULL,
+                    height INTEGER NOT NULL, bytes INTEGER NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, status TEXT NOT NULL, prompt TEXT NOT NULL,
+                    preset_id TEXT NOT NULL, seed INTEGER NOT NULL, input_id TEXT,
+                    created_at TEXT NOT NULL, started_at TEXT, completed_at TEXT,
+                    width INTEGER NOT NULL, height INTEGER NOT NULL, num_frames INTEGER NOT NULL,
+                    fps INTEGER NOT NULL, error TEXT, call_id TEXT, output_path TEXT,
+                    metrics TEXT, FOREIGN KEY(input_id) REFERENCES uploads(id)
+                );
+                CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs(status, created_at);
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY, expires_at REAL NOT NULL,
+                    password_version TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    id INTEGER PRIMARY KEY, client TEXT NOT NULL, created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS login_attempts_client ON login_attempts(client, created_at);
+                CREATE TABLE IF NOT EXISTS usage_ledger (
+                    job_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL,
+                    started_at TEXT, completed_at TEXT, period_at TEXT NOT NULL,
+                    preset_id TEXT NOT NULL, model TEXT NOT NULL, gpu TEXT NOT NULL,
+                    metrics TEXT, pricing TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS usage_ledger_period ON usage_ledger(period_at);
+                CREATE TABLE IF NOT EXISTS billing_cache (
+                    period_month TEXT PRIMARY KEY, snapshot TEXT, updated_at TEXT,
+                    last_attempt_at REAL NOT NULL DEFAULT 0, refreshing INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT
+                );
+                """
+            )
+            self.sync_usage(db)
+
+    def record_usage(self, db: sqlite3.Connection, row: sqlite3.Row | dict) -> None:
+        # The ledger intentionally has no prompt, file path, image or credential columns.
+        # Keep each job's original resource pricing when updating its lifecycle status.
+        period_at = row["started_at"] or row["created_at"]
+        stamp = datetime.fromisoformat(period_at)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        period_at = stamp.astimezone(timezone.utc).isoformat()
+        try:
+            metrics = clean_metrics(json.loads(row["metrics"] or "{}"))
+        except (ValueError, TypeError):
+            metrics = {}
+        db.execute(
+            """INSERT INTO usage_ledger
+            (job_id,status,created_at,started_at,completed_at,period_at,preset_id,model,gpu,metrics,pricing)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,
+                started_at=excluded.started_at, completed_at=excluded.completed_at,
+                period_at=excluded.period_at, metrics=excluded.metrics""",
+            (row["id"], row["status"], row["created_at"], row["started_at"], row["completed_at"],
+             period_at, row["preset_id"], self.settings.model, self.settings.gpu, json.dumps(metrics) if metrics else None,
+             json.dumps(self.settings.pricing_snapshot())),
+        )
+
+    def sync_usage(self, connection: sqlite3.Connection | None = None) -> None:
+        if connection is None:
+            with self.connection() as connection:
+                self.sync_usage(connection)
+            return
+        for row in connection.execute("SELECT * FROM jobs").fetchall():
+            self.record_usage(connection, row)
+
+    def job(self, job_id: str) -> dict | None:
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            return dict(row) if row else None
+
+    def update_job(self, job_id: str, **changes) -> None:
+        allowed = {"status", "started_at", "completed_at", "error", "call_id", "output_path", "metrics"}
+        if not changes or not changes.keys() <= allowed:
+            raise ValueError("不支持的任务更新字段")
+        with self.connection() as db:
+            assignments = ", ".join(f"{key} = ?" for key in changes)
+            db.execute(f"UPDATE jobs SET {assignments} WHERE id = ?", (*changes.values(), job_id))
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row:
+                self.record_usage(db, row)
+
+    def claim_or_resume(self) -> dict | None:
+        with self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT * FROM jobs WHERE status IN ('starting', 'running') ORDER BY created_at LIMIT 1"
+            ).fetchone()
+            if row:
+                return dict(row)
+            row = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            if row:
+                db.execute("UPDATE jobs SET status='starting', started_at=? WHERE id=?", (now(), row["id"]))
+                claimed = db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
+                self.record_usage(db, claimed)
+                return dict(claimed)
+            return None
+
+    def recover_uncertain_dispatches(self) -> None:
+        with self.connection() as db:
+            db.execute(
+                """UPDATE jobs SET status='failed', completed_at=?, error=?
+                WHERE status IN ('starting','running') AND call_id IS NULL""",
+                (now(), "服务曾在提交任务时中断，无法确认远端是否已开始。为避免重复计费，未自动重试；请先检查 Modal 任务。"),
+            )
+            self.sync_usage(db)
+
+
+def public_job(row: dict) -> dict:
+    keys = (
+        "id", "status", "prompt", "preset_id", "seed", "input_id", "created_at",
+        "started_at", "completed_at", "width", "height", "num_frames", "fps", "error",
+    )
+    result = {key: row[key] for key in keys}
+    done = row["status"] == "succeeded"
+    result["video_url"] = f"/api/jobs/{row['id']}/video" if done else None
+    result["download_url"] = f"/api/jobs/{row['id']}/download" if done else None
+    result["metrics"] = json.loads(row["metrics"]) if row.get("metrics") else None
+    return result

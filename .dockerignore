@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+.venv
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+data
+backups
+work
+tests
+gpu
+*.log
+*.key
+*.pem

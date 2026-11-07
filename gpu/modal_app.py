@@ -1,0 +1,263 @@
+"""Deploy with: python -m modal deploy -m gpu.modal_app.
+
+This module defines resources only. Importing it does not download model weights,
+allocate a GPU, or deploy the app.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import hashlib
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from fractions import Fraction
+from pathlib import Path
+
+import modal
+
+from gpu.models import check_model_cache, prepare_model_cache
+from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, find_video_output, validate_payload
+
+APP_NAME = os.environ.get("MODAL_APP_NAME", "modal-video-studio")
+PROFILE = os.environ.get("MODAL_H3_PROFILE", "base")
+if PROFILE not in {"base", "fast"}:
+    raise ValueError("MODAL_H3_PROFILE 必须是 base 或 fast")
+WEIGHTS = "/weights"
+OUTPUTS = "/results"
+COMFY = "/opt/ComfyUI"
+LOCAL_OUTPUT = "/tmp/studio-comfy-output"
+LOCAL_INPUT = "/tmp/studio-comfy-input"
+REQUEST_TIMEOUT = 2400
+WEIGHTS_VOLUME_NAME = os.environ.get("MODAL_WEIGHTS_VOLUME", "modal-video-studio-weights")
+OUTPUT_VOLUME_NAME = os.environ.get("MODAL_OUTPUT_VOLUME", "modal-video-studio-outputs")
+RUNTIME_ENV = {"MODAL_APP_NAME": APP_NAME, "MODAL_H3_PROFILE": PROFILE, "MODAL_WEIGHTS_VOLUME": WEIGHTS_VOLUME_NAME, "MODAL_OUTPUT_VOLUME": OUTPUT_VOLUME_NAME}
+
+app = modal.App(APP_NAME)
+weights = modal.Volume.from_name(WEIGHTS_VOLUME_NAME, create_if_missing=True)
+outputs = modal.Volume.from_name(OUTPUT_VOLUME_NAME, create_if_missing=True)
+# Public Comfy-Org/FastVideo checkpoints do not require an HF credential. If needed,
+# create a named Modal Secret containing HF_TOKEN; never bake it into the image.
+secret_name = os.environ.get("MODAL_HF_SECRET")
+download_secrets = [modal.Secret.from_name(secret_name, required_keys=["HF_TOKEN"])] if secret_name else []
+
+cpu_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("huggingface-hub==1.0.1")
+    .env(RUNTIME_ENV)
+    .add_local_dir(Path(__file__).parent, "/root/gpu", ignore=["__pycache__", "*.pyc"])
+)
+
+gpu_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0", "build-essential")
+    .run_commands(
+        f"git init {COMFY}",
+        f"git -C {COMFY} remote add origin https://github.com/Comfy-Org/ComfyUI.git",
+        f"git -C {COMFY} fetch --depth 1 origin {COMFY_COMMIT}",
+        f"git -C {COMFY} checkout --detach FETCH_HEAD",
+    )
+    .pip_install("torch==2.14.0", "torchvision==0.29.0", index_url="https://download.pytorch.org/whl/cu130")
+    .run_commands(f"python -m pip install -r {COMFY}/requirements.txt")
+    .env({**RUNTIME_ENV, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DO_NOT_TRACK": "1", "PYTHONUNBUFFERED": "1"})
+    .add_local_dir(Path(__file__).parent, "/root/gpu", ignore=["__pycache__", "*.pyc"])
+)
+
+
+@app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
+def prepare_models(include_fast: bool = False, refresh: bool = False) -> dict:
+    """First/explicit download on CPU. Returns revisions and sizes, never a token."""
+    weights.reload()
+    manifest = prepare_model_cache(Path(WEIGHTS), include_fast, refresh)
+    weights.commit()
+    return {"ready": True, "files": list(manifest["files"].values())}
+
+
+@app.function(image=cpu_image, cpu=1, memory=2048, timeout=180, volumes={WEIGHTS: weights}, retries=0)
+def model_status(profile: str = "base") -> dict:
+    """Readiness inspection without starting a GPU."""
+    try:
+        weights.reload()
+        manifest = check_model_cache(Path(WEIGHTS), profile)
+        return {"ready": True, "profile": profile, "comfy_commit": COMFY_COMMIT, "files": list(manifest["files"].values())}
+    except (RuntimeError, ValueError, OSError) as exc:
+        return {"ready": False, "profile": profile, "detail": str(exc)}
+
+
+def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
+    raw = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request("http://127.0.0.1:8188" + path, data=raw, headers={"Content-Type": "application/json"})
+    # Ignore inherited proxy settings for the private in-container ComfyUI process.
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as response:
+        return json.loads(response.read() or b"{}")
+
+
+@app.cls(
+    image=gpu_image,
+    gpu="L40S",
+    cpu=8,
+    memory=65536,
+    min_containers=0,
+    max_containers=1,
+    scaledown_window=60,
+    timeout=2700,
+    volumes={WEIGHTS: weights, OUTPUTS: outputs},
+    retries=0,
+)
+@modal.concurrent(max_inputs=1)
+class VideoWorker:
+    @modal.enter()
+    def setup(self):
+        self.process = None
+        # Local identity for grouping this container's calls, never a host/account ID.
+        self.container_id = uuid.uuid4().hex
+
+    def _start(self):
+        started = time.perf_counter()
+        weights.reload()
+        check_model_cache(Path(WEIGHTS), PROFILE)
+        for folder in (LOCAL_INPUT, LOCAL_OUTPUT, OUTPUTS):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+        # Each category points at the CPU-prepared Volume. No auto-download nodes.
+        config = {"studio": {"base_path": WEIGHTS + "/models", "diffusion_models": "diffusion_models", "text_encoders": "text_encoders", "vae": "vae"}}
+        import yaml
+        config_path = Path("/tmp/studio-model-paths.yaml")
+        config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        self.process = subprocess.Popen(
+            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path)],
+            cwd=COMFY,
+        )
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError("ComfyUI 启动失败；请检查该 Modal 容器日志")
+            try:
+                info = _request("/object_info")
+                if "MiniMaxH3ImageToVideo" not in info or "SaveVideo" not in info:
+                    raise RuntimeError("固定 ComfyUI 版本未成功加载 H3/视频节点")
+                return time.perf_counter() - started
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                time.sleep(1)
+        self._stop()
+        raise RuntimeError("ComfyUI 启动超时，已终止进程")
+
+    def _stop(self):
+        process = getattr(self, "process", None)
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        self.process = None
+
+    @modal.exit()
+    def shutdown(self):
+        self._stop()
+
+    @modal.method()
+    def generate(self, payload: dict) -> dict:
+        started = time.perf_counter()
+        method_deadline = time.monotonic() + REQUEST_TIMEOUT
+        request = validate_payload(payload, PROFILE)
+        fingerprint = hashlib.sha256(json.dumps({"profile": PROFILE, "request": request}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        output_path = Path(OUTPUTS) / f"{request['job_id']}.mp4"
+        record_path = Path(OUTPUTS) / f"{request['job_id']}.json"
+        # Never silently rerun a completed billable request with the same ID.
+        if output_path.exists() and record_path.exists():
+            record = json.loads(record_path.read_text())
+            if record.get("fingerprint") != fingerprint:
+                raise ValueError("相同任务编号不能用于不同的生成参数")
+            return record["result"]
+        image_path = Path(LOCAL_INPUT) / f"{request['job_id']}.png"
+        prompt_id = None
+        startup_seconds = 0.0
+        is_cold_start = False
+        try:
+            image_name = None
+            if request.get("image_base64"):
+                image_path.parent.mkdir(parents=True, exist_ok=True)
+                image_path.write_bytes(decode_image(request["image_base64"]))
+                image_name = image_path.name
+            graph = build_workflow(request, PROFILE, image_name)
+            if self.process is None or self.process.poll() is not None:
+                startup_seconds = self._start()
+                is_cold_start = True
+            # Validate the real object schema before the one and only queue submission.
+            info = _request("/object_info")
+            missing = {n["class_type"] for n in graph.values()} - info.keys()
+            if missing:
+                raise RuntimeError("ComfyUI 缺少节点：" + ", ".join(sorted(missing)))
+            generation_started = time.perf_counter()
+            try:
+                submitted = _request("/prompt", {"prompt": graph, "client_id": request["job_id"]}, timeout=60)
+            except urllib.error.HTTPError as exc:
+                # Error bodies can contain user prompts; leave them out of public errors.
+                raise RuntimeError(f"ComfyUI 工作流校验失败（HTTP {exc.code}）；未自动重试") from exc
+            prompt_id = submitted.get("prompt_id")
+            if not prompt_id or submitted.get("node_errors"):
+                raise RuntimeError("ComfyUI 拒绝了工作流，未自动重试")
+            while time.monotonic() < method_deadline:
+                if self.process.poll() is not None:
+                    raise RuntimeError("ComfyUI 进程退出，生成失败")
+                history = _request("/history/" + prompt_id)
+                try:
+                    produced = find_video_output(history, prompt_id, Path(LOCAL_OUTPUT), request["job_id"])
+                    break
+                except LookupError:
+                    time.sleep(2)
+            else:
+                raise RuntimeError("视频生成超时；已停止进程，不会自动重试")
+            elapsed = time.perf_counter() - generation_started
+            # Validate real output metadata, then remux for browser seeking without
+            # another video encode. All arguments are fixed or locally generated paths.
+            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,nb_frames,avg_frame_rate", "-of", "json", str(produced)], check=True, capture_output=True, text=True, timeout=30)
+            streams = json.loads(probe.stdout).get("streams", [])
+            if not streams or (streams[0].get("width"), streams[0].get("height")) != (request["width"], request["height"]):
+                raise RuntimeError("生成的视频尺寸与任务不符")
+            if int(streams[0].get("nb_frames", 0)) != request["num_frames"] or Fraction(streams[0].get("avg_frame_rate", "0/1")) != request["fps"]:
+                raise RuntimeError("生成的视频帧数或帧率与任务不符")
+            temporary = output_path.with_suffix(".partial.mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(produced), "-map", "0", "-c", "copy", "-movflags", "+faststart", str(temporary)], check=True, timeout=120)
+            if temporary.stat().st_size < 1024:
+                raise RuntimeError("生成的视频文件为空或不完整")
+            temporary.replace(output_path)
+            total_seconds = round(time.perf_counter() - started, 3)
+            generation_seconds = round(elapsed, 3)
+            startup_seconds = round(startup_seconds, 3)
+            result = {
+                "output_path": output_path.name,
+                "metrics": {
+                    # These intervals exclude Modal scheduling and image boot. The
+                    # generation interval still includes checkpoint loading and decode.
+                    "startup_seconds": startup_seconds,
+                    "generation_seconds": generation_seconds,
+                    "other_seconds": round(max(0.0, total_seconds - startup_seconds - generation_seconds), 3),
+                    "total_seconds": total_seconds,
+                    "is_cold_start": is_cold_start,
+                    "container_id": self.container_id,
+                    "output_bytes": output_path.stat().st_size,
+                },
+            }
+            record_path.write_text(json.dumps({"fingerprint": fingerprint, "result": result}), encoding="utf-8")
+            outputs.commit()
+            return result
+        except Exception:
+            # A timed-out HTTP client must not leave the GPU job running out of sight.
+            self._stop()
+            raise
+        finally:
+            image_path.unlink(missing_ok=True)
+            job_folder = Path(LOCAL_OUTPUT) / "studio"
+            for file in job_folder.glob(f"{request['job_id']}_*.mp4"):
+                file.unlink(missing_ok=True)
+            if prompt_id and self.process is not None:
+                try:
+                    _request("/history", {"delete": [prompt_id]})
+                except (urllib.error.URLError, TimeoutError, ConnectionError):
+                    pass

@@ -1,0 +1,2 @@
+# Upstream template hashes are byte-exact, including line endings.
+templates/*.json text eol=lf

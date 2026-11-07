@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .config import Settings
+from .database import Database, now
+from .measurements import clean_metrics
+from .provider import Provider, ProviderError, validate_output_path
+
+logger = logging.getLogger("modal_video_studio.worker")
+
+
+def safe_file(root: Path, relative: str) -> Path:
+    root = root.resolve()
+    path = (root / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ProviderError("文件路径无效")
+    return path
+
+
+class JobWorker:
+    def __init__(self, db: Database, provider: Provider, settings: Settings):
+        self.db = db
+        self.provider = provider
+        self.settings = settings
+        self.stop_event = asyncio.Event()
+        self.task: asyncio.Task | None = None
+        self.lock = FileLock(str(settings.data_dir / "executor.lock"), thread_local=False)
+        self.owns_lock = False
+
+    async def start(self) -> None:
+        try:
+            self.lock.acquire(timeout=0)
+        except Timeout:
+            logger.info("Another process owns the persistent queue executor")
+            return
+        self.owns_lock = True
+        self.db.recover_uncertain_dispatches()
+        self.task = asyncio.create_task(self.run(), name="video-job-executor")
+
+    async def stop(self) -> None:
+        self.stop_event.set()
+        if self.task:
+            # Do not cancel a thread performing spawn: it must finish persisting call_id.
+            # A bounded process shutdown can still interrupt; startup recovery handles ambiguity.
+            await self.task
+        if self.owns_lock:
+            self.lock.release()
+            self.owns_lock = False
+
+    async def pause(self, seconds: float | None = None) -> None:
+        try:
+            await asyncio.wait_for(self.stop_event.wait(), timeout=seconds or self.settings.poll_seconds)
+        except asyncio.TimeoutError:
+            pass
+
+    async def run(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                job = self.db.claim_or_resume()
+                if job is None:
+                    await self.pause()
+                    continue
+                await self.process(job)
+            except Exception as exc:
+                # Only log the class, never a remote traceback containing prompts or secrets.
+                logger.error("Queue executor error (%s)", type(exc).__name__)
+                await self.pause()
+
+    def check_storage(self) -> None:
+        with self.db.connection() as connection:
+            rows = connection.execute("SELECT metrics FROM jobs WHERE status='succeeded'").fetchall()
+        used = sum(int(json.loads(row["metrics"] or "{}").get("output_bytes", 0)) for row in rows)
+        if used >= self.settings.max_storage_bytes:
+            raise ProviderError("视频存储空间已达到上限，请先删除不需要的历史视频")
+        if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_disk_bytes + self.settings.max_output_bytes:
+            raise ProviderError("服务器可用磁盘不足，请先清理空间后再生成")
+
+    def payload(self, job: dict) -> dict:
+        result = {key: job[key] for key in ("prompt", "width", "height", "num_frames", "fps", "seed")}
+        result["job_id"] = job["id"]
+        if job["input_id"]:
+            with self.db.connection() as connection:
+                upload = connection.execute("SELECT path FROM uploads WHERE id=?", (job["input_id"],)).fetchone()
+            if upload is None:
+                raise ProviderError("任务的输入图片已不存在")
+            data = safe_file(self.settings.data_dir, upload["path"]).read_bytes()
+            if len(data) > self.settings.max_upload_bytes:
+                raise ProviderError("输入图片超过大小限制")
+            result["image_base64"] = base64.b64encode(data).decode("ascii")
+        return result
+
+    async def process(self, job: dict) -> None:
+        try:
+            if not job["call_id"]:
+                if not self.provider.configured():
+                    raise ProviderError("Modal 尚未配置，任务没有提交到 GPU")
+                self.check_storage()
+                payload = self.payload(job)
+                try:
+                    call_id = await asyncio.to_thread(self.provider.submit, payload)
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Modal submission failed for job %s (%s)", job["id"], type(exc).__name__)
+                    raise ProviderError("提交生成任务失败，未自动重试。请检查 Modal 部署、额度和连接；网络中断时请先确认远端是否已创建任务。") from None
+                if not isinstance(call_id, str) or not call_id:
+                    raise ProviderError("生成服务未返回有效任务编号，请先检查远端任务，未自动重试")
+                self.db.update_job(job["id"], call_id=call_id, status="running")
+                job["call_id"] = call_id
+
+            # A running status means accepted remotely; it does not promise the model has finished loading.
+            poll_failures = 0
+            while not self.stop_event.is_set():
+                try:
+                    result = await asyncio.to_thread(self.provider.poll, job["call_id"])
+                    poll_failures = 0
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    poll_failures += 1
+                    logger.warning("Modal poll failed for job %s (%s)", job["id"], type(exc).__name__)
+                    # Poll retries cannot create a second GPU task. Bound them so a dead task cannot
+                    # hold the personal queue forever. Call ID stays in SQLite for diagnosis.
+                    if poll_failures >= 5:
+                        raise ProviderError("暂时无法取得 Modal 任务结果。远端任务可能仍在运行，请检查控制台；本任务没有自动重新生成。") from None
+                    await self.pause()
+                    continue
+                if result is not None:
+                    if isinstance(result, dict):
+                        known_metrics = clean_metrics(result.get("metrics"))
+                        if known_metrics:
+                            # Keep known GPU time even if result transfer later fails.
+                            self.db.update_job(job["id"], metrics=json.dumps(known_metrics))
+                    await asyncio.to_thread(self.save_result, job, result)
+                    return
+                started = datetime.fromisoformat(job["started_at"]).timestamp()
+                if time.time() - started > self.settings.job_timeout_seconds + 300:
+                    raise ProviderError("等待生成结果已超时。远端任务可能仍在运行，请检查 Modal；未自动重试，也不代表计费已停止。")
+                await self.pause()
+        except ProviderError as exc:
+            self.db.update_job(job["id"], status="failed", error=str(exc), completed_at=now())
+        except Exception as exc:
+            logger.error("Job %s failed (%s)", job["id"], type(exc).__name__)
+            self.db.update_job(
+                job["id"], status="failed", completed_at=now(),
+                error="任务处理失败，未自动重新生成。请查看服务状态与 Modal 任务记录。",
+            )
+
+    def save_result(self, job: dict, result: object) -> None:
+        if not isinstance(result, dict):
+            raise ProviderError("生成服务返回格式不正确")
+        output_path = validate_output_path(result.get("output_path"))
+        self.check_storage()
+        output_dir = self.settings.data_dir / "outputs"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target = output_dir / f"{job['id']}.mp4"
+        temporary = output_dir / f"{job['id']}.part"
+        temporary.unlink(missing_ok=True)
+        try:
+            size = self.provider.download(output_path, temporary, self.settings.max_output_bytes)
+            size = temporary.stat().st_size
+            if size < 12 or size > self.settings.max_output_bytes:
+                raise ProviderError("生成的视频文件为空或超过大小限制")
+            with temporary.open("rb") as video:
+                if b"ftyp" not in video.read(64):
+                    raise ProviderError("生成服务返回的文件不是有效的 MP4")
+            with self.db.connection() as connection:
+                existing = connection.execute("SELECT metrics FROM jobs WHERE status='succeeded'").fetchall()
+            used = sum(int(json.loads(row["metrics"] or "{}").get("output_bytes", 0)) for row in existing)
+            if used + size > self.settings.max_storage_bytes:
+                raise ProviderError("生成后的视频超过总存储上限，文件仍可在 Modal 输出卷检查")
+            metrics = clean_metrics(result.get("metrics"))
+            metrics["output_bytes"] = size
+            temporary.replace(target)
+            self.db.update_job(
+                job["id"], status="succeeded", completed_at=now(), output_path=f"outputs/{job['id']}.mp4",
+                metrics=json.dumps(metrics), error=None,
+            )
+        finally:
+            temporary.unlink(missing_ok=True)

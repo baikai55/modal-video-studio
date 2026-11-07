@@ -1,0 +1,6 @@
+fastapi>=0.121,<1
+uvicorn[standard]>=0.34,<1
+python-multipart>=0.0.20,<1
+Pillow>=12,<13
+filelock>=3.18,<4
+modal>=1.3,<2

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from gpu.resources import CgroupReader, ContainerResourceSampler, WorkerResources
+from gpu.resources import CgroupReader, ContainerResourceSampler, WorkerResources, WorkerRuntime
 
 
 def test_default_resources_and_explicit_a100_cpu_reduction():
@@ -23,6 +23,31 @@ def test_default_resources_and_explicit_a100_cpu_reduction():
 def test_unsupported_or_unbounded_resources_are_rejected(key, value):
     with pytest.raises(ValueError):
         WorkerResources.from_env({key: value})
+
+
+@pytest.mark.parametrize("gpu", ["L40S", "A100-80GB"])
+def test_default_runtime_does_not_change_worker_resources(gpu):
+    resources = WorkerResources(gpu, 4, 65536)
+    runtime = WorkerRuntime.from_env(resources, {})
+    assert runtime.name == "default"
+    assert runtime.comfy_flags == ()
+    assert resources == WorkerResources(gpu, 4, 65536)
+    assert WorkerRuntime.from_env(resources, runtime.environment()) == runtime
+
+
+@pytest.mark.parametrize("cpu", [4, 8])
+def test_resident_runtime_preserves_explicit_cpu_and_memory(cpu):
+    resources = WorkerResources("A100-80GB", cpu, 65536)
+    runtime = WorkerRuntime.from_env(resources, {"MODAL_H3_RUNTIME": "a100-resident"})
+    assert runtime.comfy_flags == ("--highvram",)
+    assert resources == WorkerResources("A100-80GB", cpu, 65536)
+    assert WorkerRuntime.from_env(resources, runtime.environment()) == runtime
+
+
+@pytest.mark.parametrize("gpu,runtime", [("L40S", "a100-resident"), ("A100-80GB", "--gpu-only")])
+def test_runtime_rejects_incompatible_gpu_and_arbitrary_flags(gpu, runtime):
+    with pytest.raises(ValueError):
+        WorkerRuntime.from_env(WorkerResources(gpu), {"MODAL_H3_RUNTIME": runtime})
 
 
 def v2_reader(tmp_path):

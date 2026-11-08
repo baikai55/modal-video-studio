@@ -21,12 +21,13 @@ from pathlib import Path
 import modal
 
 from gpu.models import check_model_cache, prepare_model_cache
-from gpu.resources import ContainerResourceSampler, WorkerResources
+from gpu.resources import ContainerResourceSampler, WorkerResources, WorkerRuntime
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
 
 APP_NAME = os.environ.get("MODAL_APP_NAME", "modal-video-studio")
 PROFILE = os.environ.get("MODAL_H3_PROFILE", "base")
 RESOURCES = WorkerResources.from_env()
+RUNTIME = WorkerRuntime.from_env(RESOURCES)
 if PROFILE not in {"base", "fast"}:
     raise ValueError("MODAL_H3_PROFILE 必须是 base 或 fast")
 WEIGHTS = "/weights"
@@ -37,7 +38,7 @@ LOCAL_INPUT = "/tmp/studio-comfy-input"
 REQUEST_TIMEOUT = 2400
 WEIGHTS_VOLUME_NAME = os.environ.get("MODAL_WEIGHTS_VOLUME", "modal-video-studio-weights")
 OUTPUT_VOLUME_NAME = os.environ.get("MODAL_OUTPUT_VOLUME", "modal-video-studio-outputs")
-RUNTIME_ENV = {"MODAL_APP_NAME": APP_NAME, "MODAL_H3_PROFILE": PROFILE, "MODAL_WEIGHTS_VOLUME": WEIGHTS_VOLUME_NAME, "MODAL_OUTPUT_VOLUME": OUTPUT_VOLUME_NAME, **RESOURCES.environment()}
+RUNTIME_ENV = {"MODAL_APP_NAME": APP_NAME, "MODAL_H3_PROFILE": PROFILE, "MODAL_WEIGHTS_VOLUME": WEIGHTS_VOLUME_NAME, "MODAL_OUTPUT_VOLUME": OUTPUT_VOLUME_NAME, **RESOURCES.environment(), **RUNTIME.environment()}
 
 app = modal.App(APP_NAME)
 weights = modal.Volume.from_name(WEIGHTS_VOLUME_NAME, create_if_missing=True)
@@ -98,6 +99,14 @@ def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
         return json.loads(response.read() or b"{}")
 
 
+def _resource_configuration() -> dict:
+    return {"configured_gpu_type": RESOURCES.gpu,
+            "configured_cpu_physical_cores": RESOURCES.cpu_cores,
+            "configured_memory_mib": RESOURCES.memory_mib,
+            "configured_runtime": RUNTIME.name,
+            "comfy_runtime_flags": list(RUNTIME.comfy_flags)}
+
+
 @app.cls(
     image=gpu_image,
     gpu=RESOURCES.gpu,
@@ -129,7 +138,7 @@ class VideoWorker:
         config_path = Path("/tmp/studio-model-paths.yaml")
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
         self.process = subprocess.Popen(
-            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path)],
+            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path), *RUNTIME.comfy_flags],
             cwd=COMFY,
         )
         deadline = time.monotonic() + 240
@@ -278,9 +287,7 @@ class VideoWorker:
             generation_seconds = round(elapsed, 3)
             startup_seconds = round(startup_seconds, 3)
             resource_usage = resource_sampler.stop()
-            resource_usage.update(configured_gpu_type=RESOURCES.gpu,
-                                  configured_cpu_physical_cores=RESOURCES.cpu_cores,
-                                  configured_memory_mib=RESOURCES.memory_mib)
+            resource_usage.update(_resource_configuration())
             result = {
                 "output_path": output_path.name,
                 "resource_usage": resource_usage,
@@ -308,6 +315,7 @@ class VideoWorker:
             # This is container telemetry, not a Modal billing measurement.
             if resource_usage is None:
                 resource_usage = resource_sampler.stop()
+                resource_usage.update(_resource_configuration())
             try:
                 print("Container resource samples: " + json.dumps(resource_usage, sort_keys=True), flush=True)
             except Exception:

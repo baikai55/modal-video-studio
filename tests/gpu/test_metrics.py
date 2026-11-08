@@ -16,6 +16,7 @@ import pytest
 from PIL import Image
 
 from gpu import modal_app
+from gpu.resources import WorkerResources, WorkerRuntime
 from gpu.workflow import build_workflow
 
 
@@ -148,7 +149,33 @@ def test_disjoint_intervals_add_up_and_generation_keeps_its_original_scope(runne
     assert "sampling_seconds" not in metrics
 
 
-def test_resource_diagnostics_are_persisted_separately_from_billable_metrics(runner, monkeypatch):
+@pytest.mark.parametrize("runtime_name", ["default", "a100-resident"])
+def test_actual_comfy_start_keeps_base_flags_and_applies_named_runtime(runner, monkeypatch, tmp_path, runtime_name):
+    resources = WorkerResources("A100-80GB", 8, 65536)
+    runtime = WorkerRuntime.from_env(resources, {"MODAL_H3_RUNTIME": runtime_name})
+    monkeypatch.setattr(modal_app, "RESOURCES", resources)
+    monkeypatch.setattr(modal_app, "RUNTIME", runtime)
+    # Redirect only the fixed production config path into this test's folder.
+    monkeypatch.setattr(modal_app, "Path", lambda path: tmp_path / "model-paths.yaml"
+                        if path == "/tmp/studio-model-paths.yaml" else Path(path))
+    popen = Mock(return_value=Process())
+    monkeypatch.setattr(modal_app.subprocess, "Popen", popen)
+    runner.user_class._start(runner.instance)
+    command = popen.call_args.args[0]
+    assert ("--highvram" in command) is (runtime_name == "a100-resident")
+    assert "--gpu-only" not in command
+    assert "--enable-dynamic-vram" not in command
+    assert "--offline" in command and "--cache-none" in command
+    assert command[command.index("--reserve-vram") + 1] == "2"
+    assert command[command.index("--listen") + 1] == "127.0.0.1"
+    assert modal_app.RESOURCES.cpu_cores == 8
+
+
+@pytest.mark.parametrize("runtime_name", ["default", "a100-resident"])
+def test_resource_diagnostics_are_persisted_separately_from_billable_metrics(runner, monkeypatch, runtime_name):
+    resources = WorkerResources("A100-80GB", 8, 65536)
+    monkeypatch.setattr(modal_app, "RESOURCES", resources)
+    monkeypatch.setattr(modal_app, "RUNTIME", WorkerRuntime.from_env(resources, {"MODAL_H3_RUNTIME": runtime_name}))
     usage = {"available": True, "cpu_seconds": 20, "average_vcpus": 2,
              "sampled_peak_memory_bytes": 1024, "sample_window_seconds": 10}
     sampler = SimpleNamespace(start=lambda: sampler, stop=lambda: dict(usage))
@@ -156,6 +183,8 @@ def test_resource_diagnostics_are_persisted_separately_from_billable_metrics(run
     result = runner.generate(payload("resource-observation"))
     assert result["resource_usage"]["average_vcpus"] == 2
     assert result["resource_usage"]["configured_cpu_physical_cores"] == modal_app.RESOURCES.cpu_cores
+    assert result["resource_usage"]["configured_runtime"] == runtime_name
+    assert result["resource_usage"]["comfy_runtime_flags"] == (["--highvram"] if runtime_name == "a100-resident" else [])
     assert "average_vcpus" not in result["metrics"]
     stored = json.loads((Path(modal_app.OUTPUTS) / "resource-observation.json").read_text())
     assert stored["result"]["resource_usage"] == result["resource_usage"]

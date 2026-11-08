@@ -62,3 +62,5 @@ GPU：默认L40S、4物理核CPU、64GiB系统内存；部署可显式选择A100
 ## 余额与用量
 
 `GET /api/usage` 为持久化项目用量估算；`GET /api/usage/billing` 为 Modal 公开 SDK 已入账账单。两个接口均需登录，完整字段、缓存和计量边界见 `USAGE_API.md`。
+
+GPU运行时诊断可含resource_usage.configured_runtime（default/a100-resident）与comfy_runtime_flags（固定附加参数列表）；当前网站不将它们加入Job或计费指标。a100-resident只允许A100-80GB部署，对照使用新job_id。

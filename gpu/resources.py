@@ -44,6 +44,33 @@ class WorkerResources:
                 "MODAL_GPU_MEMORY_MIB": str(self.memory_mib)}
 
 
+@dataclass(frozen=True)
+class WorkerRuntime:
+    """Named, fixed Comfy runtime choices; never accept arbitrary shell flags."""
+
+    name: str = "default"
+
+    @classmethod
+    def from_env(cls, resources: WorkerResources, env: Mapping[str, str] | None = None) -> "WorkerRuntime":
+        env = os.environ if env is None else env
+        name = env.get("MODAL_H3_RUNTIME", "default")
+        if name not in {"default", "a100-resident"}:
+            raise ValueError("MODAL_H3_RUNTIME 必须是 default 或 a100-resident")
+        if name == "a100-resident" and resources.gpu != "A100-80GB":
+            raise ValueError("a100-resident 仅允许 A100-80GB")
+        return cls(name)
+
+    @property
+    def comfy_flags(self) -> tuple[str, ...]:
+        # At the pinned Comfy commit, highvram also disables dynamic VRAM.
+        # Keep the existing quantized weights and CPU offload for text encoders;
+        # gpu-only would change that policy and is deliberately not included.
+        return ("--highvram",) if self.name == "a100-resident" else ()
+
+    def environment(self) -> dict[str, str]:
+        return {"MODAL_H3_RUNTIME": self.name}
+
+
 class CgroupReader:
     """Read the cgroup visible to this container, supporting Linux v2 and v1."""
 

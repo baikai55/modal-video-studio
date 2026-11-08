@@ -79,3 +79,5 @@ GPU 默认单容器、空闲缩至零。启动、模型加载、生成及等候�
 ## GPU资源同步
 
 当前默认L40S、4物理核CPU、64GiB系统内存，5秒空闲窗口。Modal部署环境为MODAL_GPU_TYPE=L40S、MODAL_GPU_CPU_CORES=4、MODAL_GPU_MEMORY_MIB=65536；网站.env为MVS_GPU=L40S、MVS_CPU_CORES=4、MVS_MEMORY_GIB=64、MVS_GPU_USD_PER_SECOND=0.0005416666666666666。MVS_*不会改变GPU资源，只影响展示/估算。换GPU或CPU前确认排队和运行均为空，短暂停止本网站入口，再部署Modal并同步网站.env后恢复；保留其它.env字段及历史计价。性能对照见docs/STATE.md。
+
+若曾测试A100显存驻留，恢复L40S部署时必须同时设置MODAL_H3_RUNTIME=default；a100-resident仅允许A100-80GB，默认不启用。该变量属于GPU部署环境，不是网站MVS_*计价配置。

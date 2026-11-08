@@ -49,7 +49,7 @@ class Settings:
     gpu_usd_per_second: float = 1.95 / 3600
     cpu_usd_per_core_second: float = 0.0473 / 3600
     memory_usd_per_gib_second: float = 0.008 / 3600
-    cpu_cores: float = 8.0
+    cpu_cores: float = 4.0
     memory_gib: float = 64.0
     idle_reserve_seconds: float = 5.0
 
@@ -80,7 +80,7 @@ class Settings:
             gpu_usd_per_second=float(os.getenv("MVS_GPU_USD_PER_SECOND", str(1.95 / 3600))),
             cpu_usd_per_core_second=float(os.getenv("MVS_CPU_USD_PER_CORE_SECOND", str(0.0473 / 3600))),
             memory_usd_per_gib_second=float(os.getenv("MVS_MEMORY_USD_PER_GIB_SECOND", str(0.008 / 3600))),
-            cpu_cores=float(os.getenv("MVS_CPU_CORES", "8")),
+            cpu_cores=float(os.getenv("MVS_CPU_CORES", "4")),
             memory_gib=float(os.getenv("MVS_MEMORY_GIB", "64")),
             idle_reserve_seconds=float(os.getenv("MVS_IDLE_RESERVE_SECONDS", "5")),
         )
@@ -117,7 +117,7 @@ class Settings:
             "cpu_cores": self.cpu_cores,
             "memory_gib": self.memory_gib,
             "idle_reserve_seconds": self.idle_reserve_seconds,
-            "verified_at": "2026-11-07",
+            "verified_at": "2026-11-08",
             "source_url": "https://modal.com/docs/sdk/py/latest/Workspace#billingrates",
         }
 

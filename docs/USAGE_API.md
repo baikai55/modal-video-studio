@@ -12,10 +12,10 @@
   "period": {"month": "2026-11", "timezone": "UTC", "starts_at": "2026-11-01T00:00:00+00:00", "ends_at": "2026-12-01T00:00:00+00:00"},
   "summary": {
     "budget_usd": 30,
-    "estimated_compute_usd": 0.500147,
-    "idle_reserve_usd": 0.003945,
-    "estimated_total_usd": 0.504092,
-    "estimated_remaining_usd": 29.495908,
+    "estimated_compute_usd": 0.466832,
+    "idle_reserve_usd": 0.003682,
+    "estimated_total_usd": 0.470514,
+    "estimated_remaining_usd": 29.529486,
     "jobs_total": 1,
     "jobs_with_measurements": 1,
     "jobs_unknown_cost": 0,
@@ -30,11 +30,11 @@
     "gpu_usd_per_second": 0.0005416666666666666,
     "cpu_usd_per_core_second": 0.000013138888888888889,
     "memory_usd_per_gib_second": 0.000002222222222222222,
-    "cpu_cores": 8,
+    "cpu_cores": 4,
     "memory_gib": 64,
-    "combined_usd_per_second": 0.000789,
+    "combined_usd_per_second": 0.0007364444444444444,
     "idle_reserve_seconds": 5,
-    "verified_at": "2026-11-07",
+    "verified_at": "2026-11-08",
     "source_url": "https://modal.com/pricing"
   },
   "billing_url": "https://modal.com/settings",
@@ -54,13 +54,13 @@
     "generation_seconds": 600,
     "other_seconds": 23.9,
     "total_seconds": 633.9,
-    "estimated_startup_usd": 0.00789,
-    "estimated_generation_usd": 0.4734,
-    "estimated_other_usd": 0.018857,
-    "estimated_compute_usd": 0.500147,
+    "estimated_startup_usd": 0.007364,
+    "estimated_generation_usd": 0.441867,
+    "estimated_other_usd": 0.017601,
+    "estimated_compute_usd": 0.466832,
     "idle_reserve_seconds": 5,
-    "idle_reserve_usd": 0.003945,
-    "estimated_total_usd": 0.504092
+    "idle_reserve_usd": 0.003682,
+    "estimated_total_usd": 0.470514
   }],
   "pagination": {"limit": 100, "offset": 0, "total": 1},
   "notes": ["具体中文计量边界说明由后端提供"]
@@ -78,7 +78,7 @@
 - `is_cold_start`：仅表示本次是否启动 ComfyUI 进程。未知为 null。
 - `measurement_status` 为 `complete` / `partial` / `unknown` / `not_started`。complete 只指本方法内计量分项齐全，**不表示完整账单**。
 - queued/cancelled 且从未启动属于 not_started；失败或运行中没有计量信息属于 unknown。旧任务不补造启动分项。
-- 同一可识别 `container_id` 的最后一次已计量任务只分配一次空闲**预留估算**，新记录默认 5 秒，按当前综合费率约 $0.003945，不是实际空闲费用；随着同容器后续任务出现会移动该预留。无法识别容器时空闲预留为0，notes明确说明未计入未知空闲。
+- 同一可识别 `container_id` 的最后一次已计量任务只分配一次空闲**预留估算**，新记录默认 5 秒，按当前综合费率约 $0.003682，不是实际空闲费用；随着同容器后续任务出现会移动该预留。无法识别容器时空闲预留为0，notes明确说明未计入未知空闲。
 - 删除视频或任务不会删除用量台账；记录不保存提示词、原图或密钥。
 - 当前配置 rates 用于新记录；已保存记录保留其计价配置，包括调整前的 60 秒空闲预留与原估算费用，不按新默认值追溯重算。预算余额是“月预算减本项目已知估算”，不扣减账户快照、不冒充账户余额。
 - 汇总费用不包含未知失败任务、容器引导、模型CPU缓存下载、其他项目、存储，CPU/内存实际用量超出请求的部分也不在估算中。
@@ -116,8 +116,10 @@
 
 ## 配置
 
-`MVS_MONTHLY_BUDGET_USD=30`；`MVS_INCLUDED_CREDIT_USD=30`；GPU默认1.95/3600美元/秒；CPU默认0.0473/3600美元/核秒；内存默认0.008/3600美元/GiB秒。可用 `MVS_GPU_USD_PER_SECOND`、`MVS_CPU_USD_PER_CORE_SECOND`、`MVS_MEMORY_USD_PER_GIB_SECOND` 覆盖。`MVS_CPU_CORES=8`；`MVS_MEMORY_GIB=64`；`MVS_IDLE_RESERVE_SECONDS=5`。
+`MVS_MONTHLY_BUDGET_USD=30`；`MVS_INCLUDED_CREDIT_USD=30`；GPU默认1.95/3600美元/秒；CPU默认0.0473/3600美元/核秒；内存默认0.008/3600美元/GiB秒。可用 `MVS_GPU_USD_PER_SECOND`、`MVS_CPU_USD_PER_CORE_SECOND`、`MVS_MEMORY_USD_PER_GIB_SECOND` 覆盖。`MVS_CPU_CORES=4`；`MVS_MEMORY_GIB=64`；`MVS_IDLE_RESERVE_SECONDS=5`。
 
 `MVS_IDLE_RESERVE_SECONDS` 只控制项目预留估算，需与 GPU 部署的 `scaledown_window=5` 保持一致；修改它不会单独改变远端 GPU 的缩容设置。已核对的 Modal SDK 允许缩容窗口 2–3600 秒，但不保证设置 5 秒后恰好第 5 秒停止计费。较短窗口可能增加后续任务的冷启动次数。
 
-费率已于2026-11-07通过 Modal 公开SDK rates核实，精度高于网页展示四舍五入后的每秒价格。单价需随实际部署更新；不会抓取浏览器后台或私有API。
+费率已于2026-11-08通过 Modal 公开SDK rates核实，精度高于网页展示四舍五入后的每秒价格。单价需随实际部署更新；不会抓取浏览器后台或私有API。
+
+CPU费率单位为物理核小时；CPU和系统内存按请求量与实际使用量的较高者计费，标量CPU请求不是硬上限。L40S＋4核＋64GiB的请求费率合计$2.6512/h。GPU部署使用MODAL_GPU_TYPE/MODAL_GPU_CPU_CORES/MODAL_GPU_MEMORY_MIB；网站MVS_*只控制展示与估算，必须同步。切换前确认排队与运行都为空，历史L40S8/A1008记录保留原计价。

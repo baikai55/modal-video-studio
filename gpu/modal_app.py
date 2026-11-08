@@ -21,10 +21,12 @@ from pathlib import Path
 import modal
 
 from gpu.models import check_model_cache, prepare_model_cache
+from gpu.resources import ContainerResourceSampler, WorkerResources
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
 
 APP_NAME = os.environ.get("MODAL_APP_NAME", "modal-video-studio")
 PROFILE = os.environ.get("MODAL_H3_PROFILE", "base")
+RESOURCES = WorkerResources.from_env()
 if PROFILE not in {"base", "fast"}:
     raise ValueError("MODAL_H3_PROFILE 必须是 base 或 fast")
 WEIGHTS = "/weights"
@@ -35,7 +37,7 @@ LOCAL_INPUT = "/tmp/studio-comfy-input"
 REQUEST_TIMEOUT = 2400
 WEIGHTS_VOLUME_NAME = os.environ.get("MODAL_WEIGHTS_VOLUME", "modal-video-studio-weights")
 OUTPUT_VOLUME_NAME = os.environ.get("MODAL_OUTPUT_VOLUME", "modal-video-studio-outputs")
-RUNTIME_ENV = {"MODAL_APP_NAME": APP_NAME, "MODAL_H3_PROFILE": PROFILE, "MODAL_WEIGHTS_VOLUME": WEIGHTS_VOLUME_NAME, "MODAL_OUTPUT_VOLUME": OUTPUT_VOLUME_NAME}
+RUNTIME_ENV = {"MODAL_APP_NAME": APP_NAME, "MODAL_H3_PROFILE": PROFILE, "MODAL_WEIGHTS_VOLUME": WEIGHTS_VOLUME_NAME, "MODAL_OUTPUT_VOLUME": OUTPUT_VOLUME_NAME, **RESOURCES.environment()}
 
 app = modal.App(APP_NAME)
 weights = modal.Volume.from_name(WEIGHTS_VOLUME_NAME, create_if_missing=True)
@@ -98,9 +100,9 @@ def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
 
 @app.cls(
     image=gpu_image,
-    gpu="L40S",
-    cpu=8,
-    memory=65536,
+    gpu=RESOURCES.gpu,
+    cpu=RESOURCES.cpu_cores,
+    memory=RESOURCES.memory_mib,
     min_containers=0,
     max_containers=1,
     scaledown_window=5,
@@ -191,6 +193,8 @@ class VideoWorker:
         prompt_id = None
         startup_seconds = 0.0
         is_cold_start = False
+        resource_sampler = ContainerResourceSampler().start()
+        resource_usage = None
         try:
             def save_image(encoded, filename):
                 path = Path(LOCAL_INPUT) / filename
@@ -273,8 +277,13 @@ class VideoWorker:
             total_seconds = round(time.perf_counter() - started, 3)
             generation_seconds = round(elapsed, 3)
             startup_seconds = round(startup_seconds, 3)
+            resource_usage = resource_sampler.stop()
+            resource_usage.update(configured_gpu_type=RESOURCES.gpu,
+                                  configured_cpu_physical_cores=RESOURCES.cpu_cores,
+                                  configured_memory_mib=RESOURCES.memory_mib)
             result = {
                 "output_path": output_path.name,
+                "resource_usage": resource_usage,
                 "metrics": {
                     # These intervals exclude Modal scheduling and image boot. The
                     # generation interval still includes checkpoint loading and decode.
@@ -295,6 +304,14 @@ class VideoWorker:
             self._stop()
             raise
         finally:
+            # A cached replay returned above keeps its original observations.
+            # This is container telemetry, not a Modal billing measurement.
+            if resource_usage is None:
+                resource_usage = resource_sampler.stop()
+            try:
+                print("Container resource samples: " + json.dumps(resource_usage, sort_keys=True), flush=True)
+            except Exception:
+                pass
             for input_path in input_paths:
                 input_path.unlink(missing_ok=True)
             temporary.unlink(missing_ok=True)

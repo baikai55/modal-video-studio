@@ -52,7 +52,8 @@ class BillingStub:
 def settings(tmp_path):
     return Settings(data_dir=tmp_path / "data", static_dir=tmp_path / "static",
                     admin_password_hash=PASSWORD_HASH, cookie_secure=False,
-                    provider="modal", worker_enabled=False, min_free_disk_bytes=0)
+                    provider="modal", worker_enabled=False, min_free_disk_bytes=0,
+                    cpu_cores=8)  # Historical pricing fixtures keep their original resources.
 
 
 @pytest.fixture
@@ -186,6 +187,31 @@ def test_historical_pricing_not_overwritten_by_current_rates(database, settings)
     records = {row["job_id"]: row for row in report(reopened, new_settings)["records"]}
     assert records[new_id]["idle_reserve_seconds"] == 5
     assert records[old_id]["idle_reserve_seconds"] == 60
+
+
+def test_four_core_default_and_explicit_cpu_override(monkeypatch):
+    monkeypatch.delenv("MVS_CPU_CORES", raising=False)
+    assert Settings().cpu_cores == Settings.from_env().cpu_cores == 4
+    monkeypatch.setenv("MVS_CPU_CORES", "8")
+    assert Settings.from_env().cpu_cores == 8
+
+
+def test_four_core_pricing_preserves_historical_eight_core_costs(database, settings):
+    old_id = seed(database, metrics=full_metrics())
+    current = replace(settings, cpu_cores=Settings().cpu_cores)
+    reopened = Database(database.path, current)
+    reopened.initialize()
+    new_id = seed(reopened, timestamp="2026-11-08T12:00:00+00:00",
+                  metrics=full_metrics(container="b" * 32))
+    data = report(reopened, current)
+    records = {row["job_id"]: row for row in data["records"]}
+    assert data["rates"]["cpu_cores"] == 4
+    assert data["rates"]["combined_usd_per_second"] * 3600 == pytest.approx(2.6512)
+    assert data["rates"]["verified_at"] == "2026-11-08"
+    assert records[new_id]["estimated_compute_usd"] == 0.077327
+    assert records[new_id]["idle_reserve_usd"] == 0.003682
+    assert records[old_id]["estimated_compute_usd"] == 0.082845
+    assert records[old_id]["idle_reserve_usd"] == 0.003945
 
 
 def test_metrics_whitelist_rejects_fake_numbers_and_strings():

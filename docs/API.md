@@ -54,10 +54,10 @@ metrics 为 null 或 `{generation_seconds?:number,total_seconds?:number,output_b
 App 默认名 `modal-video-studio`；Volume 默认名 `modal-video-studio-outputs`。
 Class `VideoWorker`，method `generate`：接收单个 dict，字段 `job_id,prompt,width,height,num_frames,fps,seed,image_base64?`。
 v2补充`mode`、`end_image_base64?`、`reference_images_base64?:string[]`、`reference_video_base64?:string`、`reference_video_use_audio?:boolean`，匹配上述六种模式。旧无mode请求继续兼容。同一Worker按任务选择FL2VA或Ref2VA，Ref2VA使用`ref_image_size="match"`；固定官方20步基础分支，不因预览档静默改为Turbo。GPU再次验证上传素材与本地规范视频，拒绝文件路径和URL输入。
-完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number}}`；output_path 为输出 Volume 内的相对 `.mp4` 路径。
+完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number},resource_usage?:object}`；output_path 为输出 Volume 内的相对 `.mp4` 路径。
 认证使用 `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`。当前 H3 公开权重无需 HF 凭据；如使用受限权重则通过 Modal Secret 提供。初次模型缓存用不占 GPU 的独立函数完成。
 后端保存 `function_call.object_id`，使用 `modal.FunctionCall.from_id(...).get(timeout=0)` 查询，`modal.Volume.from_name(...).read_file(output_path)` 拉取文件。
-GPU：L40S，`min_containers=0`、`max_containers=1`，空闲窗口合理压低；失败不自动重试。
+GPU：默认L40S、4物理核CPU、64GiB系统内存；部署可显式选择A100-80GB与CPU请求。`resource_usage`为诊断采样，保存在Modal结果/日志中，网站不将其当作计费量；CPU为Linux逻辑CPU等效，内存含缓存，均非官方账单。`min_containers=0`、`max_containers=1`，空闲窗口合理压低；失败不自动重试。
 
 ## 余额与用量
 

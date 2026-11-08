@@ -148,6 +148,19 @@ def test_disjoint_intervals_add_up_and_generation_keeps_its_original_scope(runne
     assert "sampling_seconds" not in metrics
 
 
+def test_resource_diagnostics_are_persisted_separately_from_billable_metrics(runner, monkeypatch):
+    usage = {"available": True, "cpu_seconds": 20, "average_vcpus": 2,
+             "sampled_peak_memory_bytes": 1024, "sample_window_seconds": 10}
+    sampler = SimpleNamespace(start=lambda: sampler, stop=lambda: dict(usage))
+    monkeypatch.setattr(modal_app, "ContainerResourceSampler", lambda: sampler)
+    result = runner.generate(payload("resource-observation"))
+    assert result["resource_usage"]["average_vcpus"] == 2
+    assert result["resource_usage"]["configured_cpu_physical_cores"] == modal_app.RESOURCES.cpu_cores
+    assert "average_vcpus" not in result["metrics"]
+    stored = json.loads((Path(modal_app.OUTPUTS) / "resource-observation.json").read_text())
+    assert stored["result"]["resource_usage"] == result["resource_usage"]
+
+
 def test_restarting_comfy_is_cold_but_does_not_invent_a_new_container(runner):
     first = runner.generate(payload("before-restart"))["metrics"]
     runner.instance.process.exit_code = 1

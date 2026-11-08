@@ -1,0 +1,51 @@
+from __future__ import annotations
+
+import json
+import re
+from typing import Literal
+
+GenerationMode = Literal["text", "image", "keyframes", "reference", "motion", "edit"]
+REFERENCE_MODES = {"reference", "motion", "edit"}
+MODES = {"text", "image", "keyframes", *REFERENCE_MODES}
+MAX_REFERENCE_IMAGES = 4
+UPLOAD_ID = re.compile(r"^[a-f0-9]{32}$")
+
+
+def model_for_mode(mode: str) -> str:
+    return "MiniMax H3 Ref2VA" if mode in REFERENCE_MODES else "MiniMax H3 FL2VA"
+
+
+def reference_ids(row: dict) -> list[str]:
+    value = row.get("reference_image_ids") or []
+    return json.loads(value) if isinstance(value, str) else list(value)
+
+
+def selected_uploads(row: dict) -> list[tuple[str, str]]:
+    selected = [(row[key], "image") for key in ("input_id", "end_input_id") if row.get(key)]
+    selected.extend((value, "image") for value in reference_ids(row))
+    if row.get("reference_video_id"):
+        selected.append((row["reference_video_id"], "video"))
+    return selected
+
+
+def validate_selection(mode: str, input_id: str | None, end_input_id: str | None,
+                       references: list[str], video_id: str | None) -> None:
+    ids = [value for value in [input_id, end_input_id, *references, video_id] if value is not None]
+    if any(not isinstance(value, str) or not UPLOAD_ID.fullmatch(value) for value in ids):
+        raise ValueError("素材编号无效")
+    if len(ids) != len(set(ids)):
+        raise ValueError("同一任务不能重复选择相同素材")
+    if mode not in MODES or len(references) > MAX_REFERENCE_IMAGES:
+        raise ValueError("生成方式或参考图片数量无效")
+    if mode == "text":
+        valid = not ids
+    elif mode == "image":
+        valid = bool(input_id) and not end_input_id and not references and not video_id
+    elif mode == "keyframes":
+        valid = bool(input_id and end_input_id) and not references and not video_id
+    else:
+        valid = not input_id and not end_input_id and 1 <= len(references) <= MAX_REFERENCE_IMAGES
+        if mode in {"motion", "edit"}:
+            valid = valid and bool(video_id)
+    if not valid:
+        raise ValueError("素材与生成方式不匹配，请检查首尾图片、参考图片和参考视频")

@@ -10,7 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     MVS_DATA_DIR=/app/data MVS_STATIC_DIR=/app/static
 WORKDIR /app
 COPY backend/requirements.lock ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 10001 studio \
     && useradd --uid 10001 --gid 10001 --no-create-home studio \
     && mkdir /app/data && chown studio:studio /app/data

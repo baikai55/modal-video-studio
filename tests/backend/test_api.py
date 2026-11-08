@@ -290,6 +290,24 @@ def test_static_files_cannot_escape_root(api, settings):
     assert client.get("/absent.js").status_code == 404
 
 
+def test_html_entrypoints_revalidate_without_disabling_hashed_asset_cache(api, settings):
+    client, _ = api
+    settings.static_dir.mkdir()
+    (settings.static_dir / "index.html").write_text('<html><script src="/assets/app-abc123.js"></script></html>')
+    (settings.static_dir / "assets").mkdir()
+    (settings.static_dir / "assets" / "app-abc123.js").write_text("console.log('current build');")
+    for path in ("/", "/index.html", "/nested/page", "/?review=reference"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache, must-revalidate"
+    asset = client.get("/assets/app-abc123.js")
+    assert asset.status_code == 200
+    assert "etag" in asset.headers
+    assert "no-cache" not in asset.headers.get("cache-control", "")
+    assert "no-store" not in asset.headers.get("cache-control", "")
+    assert client.get("/api/health").headers["cache-control"] == "no-store"
+
+
 def test_password_change_invalidates_previous_session(settings):
     with TestClient(create_app(settings, StubProvider())) as client:
         login(client)

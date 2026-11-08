@@ -9,6 +9,7 @@ from typing import Iterator
 
 from .config import Settings
 from .measurements import clean_metrics
+from .generation import model_for_mode, reference_ids
 
 
 def now() -> str:
@@ -76,6 +77,20 @@ class Database:
                 );
                 """
             )
+            db.execute("BEGIN IMMEDIATE")
+            migrations = {
+                "uploads": {"kind": "TEXT NOT NULL DEFAULT 'image'", "duration": "REAL",
+                            "fps": "REAL", "num_frames": "INTEGER", "has_audio": "INTEGER NOT NULL DEFAULT 0"},
+                "jobs": {"mode": "TEXT", "end_input_id": "TEXT",
+                         "reference_image_ids": "TEXT NOT NULL DEFAULT '[]'", "reference_video_id": "TEXT",
+                         "reference_video_use_audio": "INTEGER NOT NULL DEFAULT 0"},
+            }
+            for table, additions in migrations.items():
+                columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                for name, declaration in additions.items():
+                    if name not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
+            db.execute("UPDATE jobs SET mode=CASE WHEN input_id IS NULL THEN 'text' ELSE 'image' END WHERE mode IS NULL")
             self.sync_usage(db)
 
     def record_usage(self, db: sqlite3.Connection, row: sqlite3.Row | dict) -> None:
@@ -98,7 +113,7 @@ class Database:
                 started_at=excluded.started_at, completed_at=excluded.completed_at,
                 period_at=excluded.period_at, metrics=excluded.metrics""",
             (row["id"], row["status"], row["created_at"], row["started_at"], row["completed_at"],
-             period_at, row["preset_id"], self.settings.model, self.settings.gpu, json.dumps(metrics) if metrics else None,
+             period_at, row["preset_id"], model_for_mode(dict(row).get("mode") or "text"), self.settings.gpu, json.dumps(metrics) if metrics else None,
              json.dumps(self.settings.pricing_snapshot())),
         )
 
@@ -112,7 +127,9 @@ class Database:
 
     def job(self, job_id: str) -> dict | None:
         with self.connection() as db:
-            row = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            row = db.execute("""SELECT jobs.*, COALESCE(uploads.has_audio, 0) AS reference_video_has_audio
+                             FROM jobs LEFT JOIN uploads ON uploads.id=jobs.reference_video_id WHERE jobs.id=?""",
+                             (job_id,)).fetchone()
             return dict(row) if row else None
 
     def update_job(self, job_id: str, **changes) -> None:
@@ -158,6 +175,13 @@ def public_job(row: dict) -> dict:
         "started_at", "completed_at", "width", "height", "num_frames", "fps", "error",
     )
     result = {key: row[key] for key in keys}
+    result["mode"] = row.get("mode") or ("image" if row.get("input_id") else "text")
+    result["end_input_id"] = row.get("end_input_id")
+    result["reference_image_ids"] = reference_ids(row)
+    result["reference_video_id"] = row.get("reference_video_id")
+    result["reference_video_use_audio"] = bool(row.get("reference_video_use_audio", False))
+    result["reference_video_has_audio"] = bool(row.get("reference_video_has_audio", False))
+    result["model"] = model_for_mode(result["mode"])
     done = row["status"] == "succeeded"
     result["video_url"] = f"/api/jobs/{row['id']}/video" if done else None
     result["download_url"] = f"/api/jobs/{row['id']}/download" if done else None

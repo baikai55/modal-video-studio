@@ -1,4 +1,5 @@
 export type JobStatus = 'queued' | 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit';
 
 export interface Job {
   id: string;
@@ -7,6 +8,13 @@ export interface Job {
   preset_id: string;
   seed: number;
   input_id: string | null;
+  mode?: GenerationMode;
+  end_input_id?: string | null;
+  reference_image_ids?: string[];
+  reference_video_id?: string | null;
+  reference_video_use_audio?: boolean;
+  reference_video_has_audio?: boolean | null;
+  model?: string;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -51,4 +59,17 @@ export interface Upload {
   url: string;
   width: number;
   height: number;
+  kind?: 'image' | 'video';
+  duration?: number | null;
+  fps?: number | null;
+  num_frames?: number | null;
+  has_audio?: boolean | null;
+}
+
+export interface MaterialSelection {
+  input: Upload | null;
+  end: Upload | null;
+  images: Upload[];
+  video: Upload | null;
+  useVideoAudio: boolean;
 }

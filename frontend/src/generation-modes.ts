@@ -1,0 +1,77 @@
+import type { GenerationMode, Job, MaterialSelection, Upload } from './types';
+
+export const modes: { id: GenerationMode; label: string; description: string; example: string }[] = [
+  { id: 'text', label: '文生视频', description: '从文字开始，描述画面、动作、镜头和声音。', example: '雨后的江南街巷，灯笼始终亮着暖光。镜头平稳向石桥推进，两侧门柱逐渐移出画面，湿润石板映出灯光。伴随轻柔雨声与远处的流水声。' },
+  { id: 'image', label: '图生视频', description: '上传一张起始画面，说明接下来发生什么。', example: '从这张画面开始，镜头缓缓向前推进，近处物体向画面两侧移动，远处景物逐渐变大。保持照明稳定，主体自然运动，伴随轻柔环境声。' },
+  { id: 'keyframes', label: '首尾帧', description: '分别给出起始和结束画面，描述中间的自然过渡。', example: '从起始画面自然过渡到结束画面。主体连贯地向前移动，镜头平稳跟随，动作速度均匀，照明保持稳定，配合场景中的自然环境声。' },
+  { id: 'reference', label: '多图参考', description: '用 1–4 张图约定人物、场景或物品，可再加入一段参考视频。', example: '以 <Picture 1> 为主要人物和视觉参考。人物缓缓转头看向镜头，露出自然微笑，保持外貌和服装特征。镜头轻轻推进，背景有轻柔环境声。' },
+  { id: 'motion', label: '动作迁移', description: '图 1 提供人物外貌，视频 1 提供动作；其它图片可补充细节。', example: '让 <Picture 1> 中的人物复现 <Video 1> 中人物的动作与节奏，保持图 1 的外貌和服装特征，身体动作连贯自然。使用平稳镜头，生成与动作相符的环境声。' },
+  { id: 'edit', label: '视频人物替换', description: '图 1 提供替换人物，视频 1 提供动作和场景。尽量保留场景，但不能保证逐帧不变。', example: '将 <Video 1> 中的主要人物替换为 <Picture 1> 中的人物，保留图 1 的外貌与服装，跟随视频 1 的动作和镜头，尽量保持原有背景、照明与构图。声音按照场景重新生成。' },
+];
+
+export function isReferenceMode(mode: GenerationMode) {
+  return mode === 'reference' || mode === 'motion' || mode === 'edit';
+}
+
+export function modeInfo(mode: GenerationMode) {
+  return modes.find(item => item.id === mode) || modes[0];
+}
+
+export function modelForMode(mode: GenerationMode) {
+  return `MiniMax H3 · ${isReferenceMode(mode) ? 'Ref2VA' : 'FL2VA'}`;
+}
+
+export function jobMode(job: Job): GenerationMode {
+  return modes.some(item => item.id === job.mode) ? job.mode! : job.input_id ? 'image' : 'text';
+}
+
+export const emptyMaterials = (): MaterialSelection => ({ input: null, end: null, images: [], video: null, useVideoAudio: false });
+
+export function savedUpload(id: string, kind: 'image' | 'video' = 'image'): Upload {
+  return { id, url: `/api/uploads/${encodeURIComponent(id)}`, width: 0, height: 0, kind };
+}
+
+export function materialsFromJob(job: Job): MaterialSelection {
+  return {
+    input: job.input_id ? savedUpload(job.input_id) : null,
+    end: job.end_input_id ? savedUpload(job.end_input_id) : null,
+    images: (job.reference_image_ids || []).map(id => savedUpload(id)),
+    video: job.reference_video_id ? {
+      ...savedUpload(job.reference_video_id, 'video'),
+      has_audio: typeof job.reference_video_has_audio === 'boolean' ? job.reference_video_has_audio : job.reference_video_use_audio === true ? true : undefined,
+    } : null,
+    useVideoAudio: !!job.reference_video_id && job.reference_video_use_audio === true,
+  };
+}
+
+export function materialError(mode: GenerationMode, materials: MaterialSelection): string {
+  if ((mode === 'image' || mode === 'keyframes') && !materials.input) return '请先上传起始画面。';
+  if (mode === 'keyframes' && !materials.end) return '请再上传结束画面。';
+  if (isReferenceMode(mode) && !materials.images.length) return '请至少上传一张参考图片。';
+  if (isReferenceMode(mode) && materials.images.length > 4) return '参考图片最多 4 张。';
+  if ((mode === 'motion' || mode === 'edit') && !materials.video) return '请上传一段参考视频，提供动作和场景。';
+  return '';
+}
+
+export function materialPayload(mode: GenerationMode, materials: MaterialSelection) {
+  return {
+    input_id: mode === 'image' || mode === 'keyframes' ? materials.input?.id || null : null,
+    end_input_id: mode === 'keyframes' ? materials.end?.id || null : null,
+    reference_image_ids: isReferenceMode(mode) ? materials.images.map(image => image.id) : [],
+    reference_video_id: isReferenceMode(mode) ? materials.video?.id || null : null,
+    reference_video_use_audio: isReferenceMode(mode) && !!materials.video && materials.video.has_audio === true && materials.useVideoAudio === true,
+  };
+}
+
+export function jobMaterials(job: Job) {
+  const mode = jobMode(job);
+  const materials = materialsFromJob(job);
+  const result: { upload: Upload; label: string; tag?: string }[] = [];
+  if ((mode === 'image' || mode === 'keyframes') && materials.input) result.push({ upload: materials.input, label: '起始画面' });
+  if (mode === 'keyframes' && materials.end) result.push({ upload: materials.end, label: '结束画面' });
+  if (isReferenceMode(mode)) {
+    materials.images.forEach((upload, index) => result.push({ upload, label: `参考图 ${index + 1}`, tag: `<Picture ${index + 1}>` }));
+    if (materials.video) result.push({ upload: materials.video, label: '参考视频 1', tag: '<Video 1>' });
+  }
+  return result;
+}

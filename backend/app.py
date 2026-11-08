@@ -19,13 +19,15 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Respo
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
 from .billing import BillingReader
 from .database import Database, now, public_job
 from .provider import ModalProvider, OfflineProvider, Provider
-from .request_limits import RequestLimitMiddleware
+from .request_limits import RequestLimitMiddleware, request_limit
+from .generation import GenerationMode, MAX_REFERENCE_IMAGES, REFERENCE_MODES, selected_uploads, validate_selection
+from .video_uploads import VideoUploadError, normalize_video
 from .security import hash_password, token_digest, verify_password
 from .worker import JobWorker, safe_file
 from .usage import usage_report
@@ -46,6 +48,19 @@ class JobBody(BaseModel):
     preset_id: Literal["preview", "standard", "hd"]
     seed: Annotated[StrictInt, Field(ge=0, le=2147483647)] | None = None
     input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    mode: GenerationMode | None = None
+    end_input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    reference_image_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(default_factory=list, max_length=MAX_REFERENCE_IMAGES)
+    reference_video_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    reference_video_use_audio: StrictBool = False
+
+    @model_validator(mode="after")
+    def matching_inputs(self):
+        self.mode = self.mode or ("image" if self.input_id else "text")
+        validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id)
+        if self.reference_video_use_audio and (self.mode not in REFERENCE_MODES or not self.reference_video_id):
+            raise ValueError("原声参考需要选择含声音的参考视频")
+        return self
 
     @field_validator("prompt")
     @classmethod
@@ -88,7 +103,9 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     app.state.database = database
     app.state.worker = worker
     app.state.settings = settings
-    app.add_middleware(RequestLimitMiddleware, max_upload_bytes=settings.max_upload_bytes)
+    app.add_middleware(RequestLimitMiddleware, max_upload_bytes=settings.max_upload_bytes,
+                       max_video_upload_bytes=settings.max_video_upload_bytes)
+    video_slots = asyncio.Semaphore(1)
 
     @app.middleware("http")
     async def boundaries(request: Request, call_next):
@@ -108,11 +125,14 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             raw_size = request.headers.get("content-length")
             if raw_size:
                 try:
-                    too_large = int(raw_size) > settings.max_upload_bytes + 1024 * 1024
+                    length = int(raw_size)
+                    if length < 0:
+                        raise ValueError
+                    too_large = length > request_limit(request.url.path, settings.max_upload_bytes, settings.max_video_upload_bytes)
                 except ValueError:
                     return JSONResponse({"detail": "请求长度无效"}, status_code=400)
                 if too_large:
-                    return JSONResponse({"detail": "请求文件过大，图片最多 10 MiB"}, status_code=413)
+                    return JSONResponse({"detail": "请求内容过大：图片最多 10 MiB，视频最多 50 MiB，描述最多 2000 字"}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -125,11 +145,13 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
+        elif response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        return JSONResponse({"detail": "请求参数无效，请检查描述、图片、预设和种子范围"}, status_code=422)
+        return JSONResponse({"detail": "请求参数无效，请检查描述、生成方式、素材组合、预设和种子范围"}, status_code=422)
 
     @app.exception_handler(Exception)
     async def unexpected_error(request: Request, exc: Exception):
@@ -263,6 +285,33 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
             raise HTTPException(415, "图片无法解码或尺寸超限，请上传有效的 PNG、JPEG 或 WebP") from None
 
+    def save_upload(data: bytes, width: int, height: int, *, kind: str = "image",
+                    duration: float | None = None, fps: float | None = None, num_frames: int | None = None,
+                    has_audio: bool = False) -> dict:
+        upload_id = uuid.uuid4().hex
+        suffix = ".mp4" if kind == "video" else ".jpg"
+        relative = f"uploads/{upload_id}{suffix}"
+        path = settings.data_dir / relative
+        try:
+            with database.connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                used = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM uploads").fetchone()[0]
+                if used + len(data) > settings.max_upload_storage_bytes:
+                    raise HTTPException(409, "上传素材存储已满，请清理历史任务或联系管理员")
+                if shutil.disk_usage(settings.data_dir).free < settings.min_free_disk_bytes + len(data):
+                    raise HTTPException(507, "服务器磁盘空间不足")
+                path.write_bytes(data)
+                connection.execute(
+                    """INSERT INTO uploads(id,path,width,height,bytes,created_at,kind,duration,fps,num_frames,has_audio)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (upload_id, relative, width, height, len(data), now(), kind, duration, fps, num_frames, int(has_audio)),
+                )
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return {"id": upload_id, "url": f"/api/uploads/{upload_id}", "width": width, "height": height,
+                "kind": kind, "duration": duration, "fps": fps, "num_frames": num_frames, "bytes": len(data), "has_audio": has_audio}
+
     @app.post("/api/uploads", dependencies=auth, status_code=201)
     async def upload(file: UploadFile = File(...)):
         try:
@@ -270,25 +319,29 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             if not raw or len(raw) > settings.max_upload_bytes:
                 raise HTTPException(413, "图片为空或超过 10 MiB")
             normalized, width, height = await asyncio.to_thread(normalize_image, raw)
-            upload_id = uuid.uuid4().hex
-            path = settings.data_dir / "uploads" / f"{upload_id}.jpg"
-            with database.connection() as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                used = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM uploads").fetchone()[0]
-                if used + len(normalized) > settings.max_upload_storage_bytes:
-                    raise HTTPException(409, "上传图片存储已满，请清理历史任务或联系管理员")
-                if shutil.disk_usage(settings.data_dir).free < settings.min_free_disk_bytes + len(normalized):
+            return await asyncio.to_thread(save_upload, normalized, width, height)
+        finally:
+            await file.close()
+
+    @app.post("/api/uploads/video", dependencies=auth, status_code=201)
+    async def upload_video(file: UploadFile = File(...)):
+        try:
+            if video_slots.locked():
+                raise HTTPException(429, "正在处理另一个参考视频，请稍后再上传")
+            async with video_slots:
+                raw = await file.read(settings.max_video_upload_bytes + 1)
+                if not raw or len(raw) > settings.max_video_upload_bytes:
+                    raise HTTPException(413, "视频为空或超过 50 MiB")
+                if shutil.disk_usage(settings.data_dir).free < settings.min_free_disk_bytes + len(raw) + settings.max_normalized_video_bytes:
                     raise HTTPException(507, "服务器磁盘空间不足")
-                path.write_bytes(normalized)
                 try:
-                    connection.execute(
-                        "INSERT INTO uploads VALUES (?,?,?,?,?,?)",
-                        (upload_id, f"uploads/{upload_id}.jpg", width, height, len(normalized), now()),
-                    )
-                except BaseException:
-                    path.unlink(missing_ok=True)
-                    raise
-            return {"id": upload_id, "url": f"/api/uploads/{upload_id}", "width": width, "height": height}
+                    normalized = await asyncio.to_thread(normalize_video, raw, file.filename or "",
+                                                         settings.data_dir / "scratch", settings.max_normalized_video_bytes)
+                except VideoUploadError as exc:
+                    raise HTTPException(exc.status_code, str(exc)) from None
+                return await asyncio.to_thread(save_upload, normalized.data, normalized.width, normalized.height,
+                                               kind="video", duration=normalized.duration,
+                                               fps=normalized.fps, num_frames=normalized.num_frames, has_audio=normalized.has_audio)
         finally:
             await file.close()
 
@@ -296,13 +349,14 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     def uploaded_file(upload_id: str):
         valid_id(upload_id)
         with database.connection() as connection:
-            row = connection.execute("SELECT path FROM uploads WHERE id=?", (upload_id,)).fetchone()
+            row = connection.execute("SELECT path,kind FROM uploads WHERE id=?", (upload_id,)).fetchone()
         if not row:
-            raise HTTPException(404, "未找到图片")
+            raise HTTPException(404, "未找到素材")
         path = safe_file(settings.data_dir, row["path"])
         if not path.is_file():
-            raise HTTPException(404, "图片文件已不存在")
-        return FileResponse(path, media_type="image/jpeg")
+            raise HTTPException(404, "素材文件已不存在")
+        return FileResponse(path, media_type="video/mp4" if row["kind"] == "video" else "image/jpeg",
+                            content_disposition_type="inline")
 
     @app.post("/api/jobs", dependencies=auth, status_code=201)
     def create_job(body: JobBody):
@@ -316,13 +370,20 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             queued = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
             if queued >= settings.max_queue:
                 raise HTTPException(429, "队列已满，请等待现有任务完成后再提交")
-            if body.input_id and not connection.execute("SELECT 1 FROM uploads WHERE id=?", (body.input_id,)).fetchone():
-                raise HTTPException(404, "输入图片不存在，请重新上传")
+            for upload_id, kind in selected_uploads(body.model_dump()):
+                upload = connection.execute("SELECT kind,path,has_audio FROM uploads WHERE id=?", (upload_id,)).fetchone()
+                if not upload or not safe_file(settings.data_dir, upload["path"]).is_file():
+                    raise HTTPException(404, "输入素材不存在，请重新上传")
+                if upload["kind"] != kind:
+                    raise HTTPException(422, "素材类型不匹配，请在图片位置选择图片、视频位置选择视频")
+                if kind == "video" and body.reference_video_use_audio and not upload["has_audio"]:
+                    raise HTTPException(422, "参考视频没有音轨，请关闭原声参考或上传含声音的视频")
             connection.execute(
-                """INSERT INTO jobs(id,status,prompt,preset_id,seed,input_id,created_at,width,height,num_frames,fps)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                """INSERT INTO jobs(id,status,prompt,preset_id,seed,input_id,created_at,width,height,num_frames,fps,
+                mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, "queued", body.prompt, body.preset_id, seed, body.input_id, now(),
-                 preset["width"], preset["height"], preset["num_frames"], preset["fps"]),
+                 preset["width"], preset["height"], preset["num_frames"], preset["fps"], body.mode,
+                 body.end_input_id, json.dumps(body.reference_image_ids), body.reference_video_id, int(body.reference_video_use_audio)),
             )
             database.record_usage(connection, connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         return public_job(database.job(job_id))
@@ -330,7 +391,9 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     @app.get("/api/jobs", dependencies=auth)
     def list_jobs(limit: int = Query(default=30, ge=1, le=100)):
         with database.connection() as connection:
-            rows = connection.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = connection.execute("""SELECT jobs.*, COALESCE(uploads.has_audio,0) AS reference_video_has_audio
+                                       FROM jobs LEFT JOIN uploads ON uploads.id=jobs.reference_video_id
+                                       ORDER BY jobs.created_at DESC LIMIT ?""", (limit,)).fetchall()
         return {"jobs": [public_job(dict(row)) for row in rows]}
 
     def get_job_or_404(job_id: str) -> dict:
@@ -374,11 +437,15 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             database.record_usage(connection, row)
             connection.execute("UPDATE usage_ledger SET deleted=1 WHERE job_id=?", (job_id,))
             connection.execute("DELETE FROM jobs WHERE id=?", (job_id,))
-            if row["input_id"] and not connection.execute("SELECT 1 FROM jobs WHERE input_id=?", (row["input_id"],)).fetchone():
-                upload_row = connection.execute("SELECT path FROM uploads WHERE id=?", (row["input_id"],)).fetchone()
+            remaining_ids = {upload_id for other in connection.execute("SELECT * FROM jobs")
+                             for upload_id, _ in selected_uploads(dict(other))}
+            for upload_id, _ in selected_uploads(dict(row)):
+                if upload_id in remaining_ids:
+                    continue
+                upload_row = connection.execute("SELECT path FROM uploads WHERE id=?", (upload_id,)).fetchone()
                 if upload_row:
                     cleanup_paths.append(safe_file(settings.data_dir, upload_row["path"]))
-                    connection.execute("DELETE FROM uploads WHERE id=?", (row["input_id"],))
+                    connection.execute("DELETE FROM uploads WHERE id=?", (upload_id,))
         for path in cleanup_paths:
             path.unlink(missing_ok=True)
         return {"deleted": True}

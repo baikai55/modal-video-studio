@@ -14,6 +14,7 @@ from filelock import FileLock, Timeout
 from .config import Settings
 from .database import Database, now
 from .measurements import clean_metrics
+from .generation import REFERENCE_MODES, reference_ids, validate_selection
 from .provider import Provider, ProviderError, validate_output_path
 
 logger = logging.getLogger("modal_video_studio.worker")
@@ -88,16 +89,45 @@ class JobWorker:
     def payload(self, job: dict) -> dict:
         result = {key: job[key] for key in ("prompt", "width", "height", "num_frames", "fps", "seed")}
         result["job_id"] = job["id"]
-        if job["input_id"]:
-            with self.db.connection() as connection:
-                upload = connection.execute("SELECT path FROM uploads WHERE id=?", (job["input_id"],)).fetchone()
-            if upload is None:
-                raise ProviderError("任务的输入图片已不存在")
-            data = safe_file(self.settings.data_dir, upload["path"]).read_bytes()
-            if len(data) > self.settings.max_upload_bytes:
-                raise ProviderError("输入图片超过大小限制")
-            result["image_base64"] = base64.b64encode(data).decode("ascii")
+        mode = job.get("mode") or ("image" if job.get("input_id") else "text")
+        references = reference_ids(job)
+        try:
+            validate_selection(mode, job.get("input_id"), job.get("end_input_id"), references, job.get("reference_video_id"))
+        except ValueError:
+            raise ProviderError("任务的生成方式与素材不匹配，请重新创建任务") from None
+        result["mode"] = mode
+        use_audio = bool(job.get("reference_video_use_audio", False))
+        if use_audio and (mode not in REFERENCE_MODES or not job.get("reference_video_id")):
+            raise ProviderError("原声参考需要含声音的参考视频，请重新创建任务")
+        result["reference_video_use_audio"] = use_audio
+        for role, field in (("input_id", "image_base64"), ("end_input_id", "end_image_base64")):
+            if job.get(role):
+                result[field] = self.upload_base64(job[role], "image")
+        if references:
+            result["reference_images_base64"] = [self.upload_base64(value, "image") for value in references]
+        if job.get("reference_video_id"):
+            result["reference_video_base64"] = self.upload_base64(job["reference_video_id"], "video", require_audio=use_audio)
         return result
+
+    def upload_base64(self, upload_id: str, kind: str, *, require_audio: bool = False) -> str:
+        with self.db.connection() as connection:
+            upload = connection.execute("SELECT path,kind,bytes,has_audio FROM uploads WHERE id=?", (upload_id,)).fetchone()
+        if upload is None or upload["kind"] != kind:
+            raise ProviderError("任务的输入素材已不存在或类型不正确")
+        if require_audio and not upload["has_audio"]:
+            raise ProviderError("参考视频没有音轨，请关闭原声参考或重新上传")
+        limit = self.settings.max_normalized_video_bytes if kind == "video" else self.settings.max_upload_bytes
+        path = safe_file(self.settings.data_dir, upload["path"])
+        try:
+            if not path.is_file() or not 0 < path.stat().st_size <= limit:
+                raise ProviderError("输入素材已不存在、为空或超过大小限制")
+            with path.open("rb") as source:
+                data = source.read(limit + 1)
+        except OSError:
+            raise ProviderError("无法读取任务的输入素材，请重新上传") from None
+        if not data or len(data) > limit or len(data) != upload["bytes"]:
+            raise ProviderError("输入素材大小发生变化，请重新上传")
+        return base64.b64encode(data).decode("ascii")
 
     async def process(self, job: dict) -> None:
         try:
@@ -105,7 +135,7 @@ class JobWorker:
                 if not self.provider.configured():
                     raise ProviderError("Modal 尚未配置，任务没有提交到 GPU")
                 self.check_storage()
-                payload = self.payload(job)
+                payload = await asyncio.to_thread(self.payload, job)
                 try:
                     call_id = await asyncio.to_thread(self.provider.submit, payload)
                 except ProviderError:

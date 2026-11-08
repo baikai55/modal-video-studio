@@ -46,3 +46,32 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
 }
 
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : '操作未完成，请重试。';
+
+export function uploadMedia<T>(path: string, file: File, onProgress: (percent: number | null) => void, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    if (signal.aborted) { reject(new DOMException('Upload cancelled', 'AbortError')); return; }
+    xhr.open('POST', `/api${path}`);
+    xhr.withCredentials = true;
+    xhr.responseType = 'json';
+    xhr.timeout = 240_000;
+    xhr.upload.onprogress = event => onProgress(event.lengthComputable ? Math.min(100, Math.floor(event.loaded / event.total * 100)) : null);
+    xhr.upload.onload = () => onProgress(100);
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) { resolve(xhr.response as T); return; }
+      if (xhr.status === 401) window.dispatchEvent(new CustomEvent('studio:session-expired'));
+      const detail = xhr.response?.detail;
+      reject(new ApiError(typeof detail === 'string' ? detail : xhr.status === 401 ? '登录已过期，请重新登录。' : `素材上传失败（${xhr.status}），请检查格式后重试。`, xhr.status));
+    };
+    xhr.onerror = () => { cleanup(); reject(new ApiError('素材上传中断，请检查网络后重试。', 0)); };
+    xhr.ontimeout = () => { cleanup(); reject(new ApiError('素材上传或处理超时，请稍后重试。', 0)); };
+    xhr.onabort = () => { cleanup(); reject(new DOMException('Upload cancelled', 'AbortError')); };
+    signal.addEventListener('abort', abort, { once: true });
+    const body = new FormData();
+    body.append('file', file);
+    xhr.send(body);
+  });
+}

@@ -26,7 +26,7 @@ def validate_safetensors(path: Path, expected_size: int) -> None:
         raise RuntimeError(f"模型数据区长度不符：{path.name}")
 
 
-def prepare_model_cache(root: Path, include_fast: bool = False, refresh: bool = False) -> dict:
+def prepare_model_cache(root: Path, include_fast: bool = False, refresh: bool = False, include_reference: bool = False) -> dict:
     from huggingface_hub import HfApi, hf_hub_download
 
     root.mkdir(parents=True, exist_ok=True)
@@ -34,12 +34,19 @@ def prepare_model_cache(root: Path, include_fast: bool = False, refresh: bool = 
     previous = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     previous_files = previous.get("files", {})
     manifest = {"schema": 1, "comfy_commit": COMFY_COMMIT, "files": dict(previous_files)}
-    selected = dict.fromkeys((*model_files("base"), *(model_files("fast") if include_fast else ())))
+    selected = dict.fromkeys((
+        *model_files("base"),
+        *(model_files("fast") if include_fast else ()),
+        *(model_files("reference") if include_reference else ()),
+    ))
     api = HfApi(token=os.environ.get("HF_TOKEN") or False)
     repos = {}
     for repo, filename in selected:
         if repo not in repos:
-            pinned = next((v["revision"] for v in previous_files.values() if v.get("repo") == repo), "main")
+            revisions = {v["revision"] for v in previous_files.values() if v.get("repo") == repo}
+            if len(revisions) > 1 and not refresh:
+                raise RuntimeError("同一模型仓库的缓存 revision 不一致；不能混用参考模型")
+            pinned = next(iter(revisions), "main")
             info = api.model_info(repo, revision="main" if refresh else pinned, files_metadata=True)
             repos[repo] = info
         info = repos[repo]
@@ -67,9 +74,13 @@ def check_model_cache(root: Path, profile: str = "base") -> dict:
     manifest = json.loads(path.read_text())
     if manifest.get("schema") != 1:
         raise RuntimeError("模型缓存清单格式不支持")
+    revisions = {}
     for repo, filename in model_files(profile):
         item = manifest.get("files", {}).get(filename, {})
         if item.get("repo") != repo or not item.get("revision"):
             raise RuntimeError(f"模型缓存清单缺少文件：{filename}")
+        if repo in revisions and revisions[repo] != item["revision"]:
+            raise RuntimeError("同一模型仓库的缓存 revision 不一致；请重新准备缓存")
+        revisions[repo] = item["revision"]
         validate_safetensors(root / "models" / filename, item["size"])
     return manifest

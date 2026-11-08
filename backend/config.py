@@ -31,6 +31,8 @@ class Settings:
     max_queue: int = 5
     max_upload_bytes: int = 10 * 1024 * 1024
     max_upload_pixels: int = 24_000_000
+    max_video_upload_bytes: int = 50 * 1024 * 1024
+    max_normalized_video_bytes: int = 20 * 1024 * 1024
     max_upload_storage_bytes: int = 512 * 1024 * 1024
     max_output_bytes: int = 500 * 1024 * 1024
     max_storage_bytes: int = 5 * 1024 * 1024 * 1024

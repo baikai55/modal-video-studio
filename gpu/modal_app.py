@@ -21,7 +21,7 @@ from pathlib import Path
 import modal
 
 from gpu.models import check_model_cache, prepare_model_cache
-from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, find_video_output, validate_payload
+from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
 
 APP_NAME = os.environ.get("MODAL_APP_NAME", "modal-video-studio")
 PROFILE = os.environ.get("MODAL_H3_PROFILE", "base")
@@ -69,10 +69,10 @@ gpu_image = (
 
 
 @app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
-def prepare_models(include_fast: bool = False, refresh: bool = False) -> dict:
+def prepare_models(include_fast: bool = False, refresh: bool = False, include_reference: bool = False) -> dict:
     """First/explicit download on CPU. Returns revisions and sizes, never a token."""
     weights.reload()
-    manifest = prepare_model_cache(Path(WEIGHTS), include_fast, refresh)
+    manifest = prepare_model_cache(Path(WEIGHTS), include_fast=include_fast, refresh=refresh, include_reference=include_reference)
     weights.commit()
     return {"ready": True, "files": list(manifest["files"].values())}
 
@@ -113,13 +113,12 @@ class VideoWorker:
     @modal.enter()
     def setup(self):
         self.process = None
+        self.active_profile = None
         # Local identity for grouping this container's calls, never a host/account ID.
         self.container_id = uuid.uuid4().hex
 
     def _start(self):
         started = time.perf_counter()
-        weights.reload()
-        check_model_cache(Path(WEIGHTS), PROFILE)
         for folder in (LOCAL_INPUT, LOCAL_OUTPUT, OUTPUTS):
             Path(folder).mkdir(parents=True, exist_ok=True)
         # Each category points at the CPU-prepared Volume. No auto-download nodes.
@@ -137,7 +136,7 @@ class VideoWorker:
                 raise RuntimeError("ComfyUI 启动失败；请检查该 Modal 容器日志")
             try:
                 info = _request("/object_info")
-                if "MiniMaxH3ImageToVideo" not in info or "SaveVideo" not in info:
+                if not {"MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo", "SaveVideo", "LoadVideo", "GetVideoComponents"}.issubset(info):
                     raise RuntimeError("固定 ComfyUI 版本未成功加载 H3/视频节点")
                 return time.perf_counter() - started
             except (urllib.error.URLError, TimeoutError, ConnectionError):
@@ -155,6 +154,7 @@ class VideoWorker:
                 process.kill()
                 process.wait(timeout=10)
         self.process = None
+        self.active_profile = None
 
     @modal.exit()
     def shutdown(self):
@@ -165,29 +165,73 @@ class VideoWorker:
         started = time.perf_counter()
         method_deadline = time.monotonic() + REQUEST_TIMEOUT
         request = validate_payload(payload, PROFILE)
+        profile = task_profile(request, PROFILE)
+        # Preserve the original no-mode base/fast fingerprint. New requests
+        # include their explicit mode and every image/video in the request.
         fingerprint = hashlib.sha256(json.dumps({"profile": PROFILE, "request": request}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         output_path = Path(OUTPUTS) / f"{request['job_id']}.mp4"
         record_path = Path(OUTPUTS) / f"{request['job_id']}.json"
         # Never silently rerun a completed billable request with the same ID.
         if output_path.exists() and record_path.exists():
             record = json.loads(record_path.read_text())
-            if record.get("fingerprint") != fingerprint:
+            fingerprints = {fingerprint}
+            if payload_mode(request) in {"text", "image"} and not request.get("reference_video_use_audio", False):
+                # The upgraded backend now sends inferred mode and audio=false
+                # for old jobs. They remain equivalent to their original T2V/I2V
+                # payload; real reference modes/media never use this fallback.
+                legacy = {key: value for key, value in request.items() if key in {
+                    "job_id", "prompt", "width", "height", "num_frames", "fps", "seed", "image_base64",
+                }}
+                fingerprints.add(hashlib.sha256(json.dumps({"profile": PROFILE, "request": legacy}, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
+            if record.get("fingerprint") not in fingerprints:
                 raise ValueError("相同任务编号不能用于不同的生成参数")
             return record["result"]
-        image_path = Path(LOCAL_INPUT) / f"{request['job_id']}.png"
+        input_paths = []
+        temporary = output_path.with_suffix(".partial.mp4")
         prompt_id = None
         startup_seconds = 0.0
         is_cold_start = False
         try:
+            def save_image(encoded, filename):
+                path = Path(LOCAL_INPUT) / filename
+                input_paths.append(path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(decode_image(encoded))
+                return path.name
+
             image_name = None
             if request.get("image_base64"):
-                image_path.parent.mkdir(parents=True, exist_ok=True)
-                image_path.write_bytes(decode_image(request["image_base64"]))
-                image_name = image_path.name
-            graph = build_workflow(request, PROFILE, image_name)
-            if self.process is None or self.process.poll() is not None:
+                image_name = save_image(request["image_base64"], f"{request['job_id']}.png")
+            end_image_name = None
+            if request.get("end_image_base64"):
+                end_image_name = save_image(request["end_image_base64"], f"{request['job_id']}-end.png")
+            reference_names = [save_image(encoded, f"{request['job_id']}-ref-{index + 1}.png")
+                               for index, encoded in enumerate(request.get("reference_images_base64") or [])]
+            video_name = None
+            if request.get("reference_video_base64"):
+                video_path = Path(LOCAL_INPUT) / f"{request['job_id']}-ref.mp4"
+                input_paths.append(video_path)
+                video_path.parent.mkdir(parents=True, exist_ok=True)
+                video_path.write_bytes(decode_video(request["reference_video_base64"]))
+                validate_video_file(video_path, use_audio=request.get("reference_video_use_audio", False))
+                video_name = video_path.name
+            graph = build_workflow(request, PROFILE, image_name, end_image_name=end_image_name,
+                                   reference_image_names=reference_names, reference_video_name=video_name)
+            if self.process is not None and self.active_profile is not None and self.active_profile != profile:
+                # The two large transformers must not remain resident together.
+                # Switch inside this same single GPU container, between jobs.
+                self._stop()
+            # Modal Volumes cannot reload while Comfy still holds weight files
+            # open. Same-profile warm calls already see the prepared revision;
+            # a cold start or checkpoint switch reloads only after shutdown.
+            needs_start = self.process is None or self.process.poll() is not None
+            if needs_start:
+                weights.reload()
+            check_model_cache(Path(WEIGHTS), profile)
+            if needs_start:
                 startup_seconds = self._start()
                 is_cold_start = True
+            self.active_profile = profile
             # Validate the real object schema before the one and only queue submission.
             info = _request("/object_info")
             missing = {n["class_type"] for n in graph.values()} - info.keys()
@@ -222,7 +266,6 @@ class VideoWorker:
                 raise RuntimeError("生成的视频尺寸与任务不符")
             if int(streams[0].get("nb_frames", 0)) != request["num_frames"] or Fraction(streams[0].get("avg_frame_rate", "0/1")) != request["fps"]:
                 raise RuntimeError("生成的视频帧数或帧率与任务不符")
-            temporary = output_path.with_suffix(".partial.mp4")
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(produced), "-map", "0", "-c", "copy", "-movflags", "+faststart", str(temporary)], check=True, timeout=120)
             if temporary.stat().st_size < 1024:
                 raise RuntimeError("生成的视频文件为空或不完整")
@@ -252,7 +295,9 @@ class VideoWorker:
             self._stop()
             raise
         finally:
-            image_path.unlink(missing_ok=True)
+            for input_path in input_paths:
+                input_path.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
             job_folder = Path(LOCAL_OUTPUT) / "studio"
             for file in job_folder.glob(f"{request['job_id']}_*.mp4"):
                 file.unlink(missing_ok=True)

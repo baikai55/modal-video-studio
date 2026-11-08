@@ -1,6 +1,8 @@
 # H3 Modal worker
 
-默认使用 **MiniMax H3 基础 FL2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生视频和单张首帧图生视频共用官方 `MiniMaxH3ImageToVideo` 核心节点，输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
+默认使用 **MiniMax H3 基础 FL2VA / Ref2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生、单张首帧图生和首尾帧使用官方 `MiniMaxH3ImageToVideo`；多图参考、动作迁移和视频编辑使用官方 `MiniMaxH3ReferenceToVideo`。输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
+
+本次新增首尾帧、Ref2VA 与可选原声参考，已完成离线实现及测试；尚未对这些新模式做真实 GPU 生成验收。下列历史生成记录属于此前的文生/单图生流程，不能作为新增能力的质量、速度或显存保证。
 
 截至 2026-11-08，已完成源码核对、32 项 GPU 模块离线测试、Modal 1.6.3 部署、远端镜像构建、CPU 模型缓存，以及 L40S 上的真实文生视频、标准档和高清档单图生视频。全项目 71 项离线测试通过（后端 39 项、GPU 模块 32 项），前端构建通过。第三条标准档与新增1344×768高清图生均通过动态验收；第二条几乎静止的结果保留为对比。高清本次工作流342.274秒、方法总耗时355.338秒，官方运行期显存采样39.54GiB，结束后缩容为零；FastH3 尚未实测。不把单次测量当成固定速度或每月产量承诺。
 
@@ -36,10 +38,12 @@
   <https://github.com/Comfy-Org/workflow_templates/tree/21d7cc4fb9afd983957f2d2d6b1d583860ccb40b>
 - `templates/h3_base_api.json` 原样来自该 commit 的 `benchmarks/video_minimax_h3_t2v.json`，SHA256 `fd8ff2e893d010adb7e59ea0054477b08d6def2f82271d9dc310bda26d6545d7`。
 - `templates/fasth3_api.json` 原样来自 `benchmarks/video_fastvideo_fasth3_t2v.json`，SHA256 `f865f526b53d5cc24753e54d53387a92158485cd586b794b547a2d9aeef3bd2b`。
+- 固定 commit 未提供 R2V benchmark API 导出。`templates/h3_reference_source.json` 是 `templates/video_minimax_h3_r2v.json` 的原字节，SHA256 `0d8dd06afee5b348063817d6eed8b212720684eb3f09062601c826eb980cefeb`。
+- `templates/export_reference.py` 按该官方平面模板的节点、widget 值和 links 可复现生成 `templates/h3_reference_api.json`，SHA256 `ba193f2d110e9c2bbb03dfbe3fbbcdaf5c246aa6542ff2197c6887aa5f7e2bd5`；不另造采样链路。运行 `python gpu/templates/export_reference.py` 可在本地重现并核对。
 - API 文件是官方已经导出的子图展开结果；图生视频的 `first_frame` 接法另与同版本 `templates/video_minimax_h3_i2v.json` 及核心节点源码核对。
 - 上游模板许可保存在 `templates/LICENSE.upstream`。模型许可请见对应模型仓库；不能把模板的 MIT 许可当成模型许可。
 
-`workflow.py` 验证原始模板 hash 后，仅写入用户输入、预设和输出名，并解析基础版的 `turbo=false` 路径、删除无用的 LoRA/开关节点。提示词原样传给模型，不添加本项目的额外内容过滤或自动改写。**这不构成对模型训练行为或所谓“无审查版”的保证。**
+`workflow.py` 验证模板 hash 后，写入用户输入、预设和输出名，并解析 FL2VA/Ref2VA 的 `turbo=false` 路径、删除无用的 LoRA/开关节点。两套官方非 Turbo 模板均为 20 步、`res_multistep`、`simple`、`denoise=1`；R2V 注释虽建议也可尝试其它 scheduler，本项目保留其实际默认值。提示词原样传给模型，不添加本项目的额外内容过滤或自动改写。**这不构成对模型训练行为或所谓“无审查版”的保证。**
 
 ## 模型清单
 
@@ -52,7 +56,9 @@ vae/minimax_h3_video_vae_int8_convrot.safetensors
 vae/minimax_h3_audio_vae_fp32.safetensors
 ```
 
-不下载 BF16 全仓、不下载 Ref2VA、不下载 Turbo LoRA。本次实际下载这四项合计 40,073,842,159 字节，即约 40.07 GB（37.32 GiB），权重位于 Modal Volume，没有占用网站服务器系统盘。
+默认缓存仍为以上四项，不下载 BF16 全仓或 Turbo LoRA。此前实际下载四项合计 40,073,842,159 字节，即约 40.07 GB（37.32 GiB），权重位于 Modal Volume，没有占用网站服务器系统盘。
+
+新增参考模式需显式调用 `prepare_models(include_reference=True)`，额外下载 `diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors`。官方模板标注约 19.53 GB，实际字节数以 CPU 下载返回的 manifest 为准。它与 FL2VA 共用已有两套 VAE 和编码器；不会为每种参考模式重复下载模型。已有缓存继续固定在原 HF revision `54472221d27c695fca9621b0c3ed52f06c4af707`，不会因追加 Ref2VA 自动追随 main。
 
 CPU 下载函数先把仓库 `main` 解析为具体 revision，整批文件固定到同一 revision；把 revision、预期大小、上游 LFS hash（若提供）写入 Volume 的 `model-manifest.json`。再次运行默认复用该 revision。`refresh=True` 才显式更新。完成前检查文件大小和 safetensors 头/数据区边界；没有谎称重新计算了整个大文件的 SHA256。
 
@@ -82,6 +88,10 @@ $env:PYTHONIOENCODING = 'utf-8'
 
 # CPU 检查缓存状态。
 .\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::model_status
+
+# CPU 追加 Ref2VA，保留现有固定 revision；不启动 GPU。
+.\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_models --include-reference
+.\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::model_status --profile reference
 ```
 
 公开模型默认不需要 HF token。如后续网络/访问确有需要，创建仅包含 `HF_TOKEN` 的 Modal Secret，并在部署命令的本地环境设置 `MODAL_HF_SECRET` 为该 Secret 名称；token 只传给 CPU 下载函数，GPU 镜像运行时强制 HF/Transformers 离线。
@@ -97,6 +107,29 @@ $env:PYTHONIOENCODING = 'utf-8'
 | `MODAL_HF_SECRET` | 不启用 |
 
 GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回输出 Volume 相对路径和测量指标。输入图片通过 base64 传递，经解码、EXIF 转向和 RGB 标准化；最长边超过 2048 时等比缩小，不支持 URL/文件路径输入。
+
+## 生成模式与参考输入
+
+所有模式共用 `job_id`、`prompt`、`width`、`height`、`num_frames`、`fps`、`seed`。`mode` 与媒体字段如下；旧请求未提供 `mode` 时，按是否存在 `image_base64` 推断为 `image` 或 `text`。
+
+| mode | 媒体字段 | 模型 |
+|---|---|---|
+| `text` | 无 | FL2VA |
+| `image` | `image_base64`：首帧 | FL2VA |
+| `keyframes` | `image_base64`：首帧；`end_image_base64`：尾帧，两者必需 | FL2VA |
+| `reference` | `reference_images_base64`：1–4 张；可选 `reference_video_base64` | Ref2VA |
+| `motion` | `reference_images_base64`：1–4 张；必需 `reference_video_base64` | Ref2VA |
+| `edit` | `reference_images_base64`：1–4 张；必需 `reference_video_base64` | Ref2VA |
+
+参考图片按列表顺序对应 `<Picture 1>` 至 `<Picture 4>`，参考视频对应 `<Video 1>`。提示词应说明每份素材用于人物外貌、动作、背景还是其它内容；GPU 不会代用户插入提示词。`motion` 与 `edit` 使用同一官方 Ref2VA 节点，效果由输入与用户指令共同决定，不保证精准换人、背景像素不变或完整还原每个动作。参考图采用 `ref_image_size="match"`，不用更昂贵的 `max`。
+
+每张图片最多 10 MiB。视频需由后端规范成 MP4：单路 H.264、24fps、最长边不超过 960、2–约 5.2 秒、最多 125 帧、最多 20 MiB；最多可携带一路 AAC、32kHz、双声道音轨。GPU 再校验 base64、大小、MP4 文件头与 ffprobe 实际解码帧数/格式，读取媒体时仅允许本地 `file,pipe` 协议。时长 metadata 容许一帧误差，视频仍有 125 帧硬上限。
+
+`reference_video_use_audio` 是可选布尔值，默认 `false`：视频即使带音轨，也仅使用画面。设为 `true` 时必须是带视频的 `reference`、`motion` 或 `edit` 模式，且 MP4 确实含上述规范音轨，否则明确报错。`GetVideoComponents` 的音频输出接入 `ref_video_audios.ref_video_audio_0`，与 `ref_videos.ref_video_0` 配对；提示词可用 `<Audio 1>` 指明声音参考。音轨会进入 Audio VAE 和生成模型，最终 MP4 使用模型生成的原生音频，**并非把原声直接复制进成片**。
+
+官方 Ref2VA 节点会将参考视频向下裁至 `17k+5` 帧：例如 72 帧用 56 帧，125 帧用 124 帧；它会编码完整传入音轨，没有同步按视频帧网格裁音。这里保留官方行为。需要控制参考片段对应关系时，可在上传前将音画一起剪至 56/73/90/107/124 帧（约 2.33/3.04/3.75/4.46/5.17 秒）。这不改变本网站输出固定 124 帧的设置。
+
+正常 `MODAL_H3_PROFILE=base` 部署按任务模式选择 FL2VA 或 Ref2VA，无需另起 GPU 服务。跨 checkpoint 的相邻任务会在同一 GPU 容器内停止旧 Comfy 进程后启动新进程，释放上一套 Transformer；同模型热任务复用进程。切换会增加启动和加载时间，不能沿用已测 FL2VA 耗时估计 Ref2VA。
 
 三档均为 124 帧、24fps（约 5.17 秒）：preview 为 768×512，standard 为 960×544，hd 为 1344×768。宽高均按 32 像素对齐；高清档已完成一次L40S真实图生验收。H3 帧数网格为 `17k+5`，官方节点给出的训练时长区间约 124–362 帧，因此本项目不使用旧记录中的 97/121 帧，也不使用低于该区间的 107 帧。
 
@@ -123,7 +156,8 @@ $env:MODAL_H3_PROFILE = 'fast'
 - 较短的空闲窗口减少保温等待，但后续任务更容易遇到冷启动。新任务按 5 秒计空闲预留，现有资源配置下约 $0.003945；历史任务仍保留当时的 60 秒预留和原估算费用。预留不是实际空闲账单，部署确认见 `docs/STATE.md`。
 - GPU 启动、权重加载、推理、视频处理和缩容前空闲均可能计费；CPU 下载和存储也不是“全部免费”的承诺。
 - 不自动重试生成。请求等待超时或 ComfyUI 异常会终止本容器 ComfyUI 子进程，以免调用端失败后仍隐藏生成。
-- 已完成任务相同 ID/参数可取回原结果；同 ID 改参数会拒绝。不是跨服务的永久 exactly-once 保证。
+- 已完成任务相同 ID/参数可取回原结果；指纹包含模式、全部图片、视频及声音参考开关，同 ID 改参数会拒绝。兼容旧 T2V/I2V 请求后来新增推断模式与默认关闭的声音开关。不是跨服务的永久 exactly-once 保证。
+- 无论成功失败，临时首图、尾图、多参考图、参考视频和未完成的转封装文件都会清理；HTTP 超时会停止 Comfy 进程，不隐藏重试。
 - `startup_seconds` 只测 ComfyUI 进程启动，不含权重加载；`generation_seconds` 从提交 Comfy graph 到得到实际 MP4，包含模型首次加载；`total_seconds` 从 worker method 开始到完成本地处理，另包括 ComfyUI 初始化。**这些计时不包括 Modal 排队、镜像拉取，也不是账单时间/费用。**
 - ComfyUI 只监听 `127.0.0.1:8188`，使用 `--offline`。浏览器/公网不能直接接触 ComfyUI。
 - 结果写入独立输出 Volume 并 commit 后返回。站点后端取回 MP4；其删除操作是否同步删除远端 Volume 需另行管理，不应误以为本地删除自动清空远端。
@@ -131,8 +165,10 @@ $env:MODAL_H3_PROFILE = 'fast'
 ## 验证
 
 ```powershell
-python -m pytest tests/gpu -q
+.\.venv\Scripts\python.exe -m pytest tests/gpu -q
 .\.venv\Scripts\python.exe -c "import gpu.modal_app; print('import ok')"
 ```
 
-这些测试命令不下载权重、不调用 Modal GPU。CPU 镜像构建、公开模型下载、L40S 基础版文生与标准档单图生成流程、第三条单图视频的镜头运动、MP4 格式与音轨、网页播放下载及缩容已验证。FastH3、冷/热对比、真实故障恢复和逐任务精确账单成本不能标为已验证；一次动态验收也不代表所有提示词都能获得相同效果。
+这些测试命令不下载权重、不调用 Modal GPU。新增模式的离线测试覆盖：六模式输入组合、固定官方模板可复现性、首尾帧和参考顺序、音轨配对、视频/音频边界、同版本 CPU 缓存、单容器切模型、重放与失败清理。真实媒体转码与两条新模式预览生成现已验收，详见docs/STATE.md；本地假Comfy/假media测试本身不等于模型生成通过。
+
+此前 CPU 镜像构建、公开 FL2VA 模型下载、L40S 基础版文生与单图生成、第三条单图视频的镜头运动、MP4 格式与音轨、网页播放下载及缩容已验证。新增首尾帧与Ref2VA两图＋视频＋音轨参考已在768×512真实生成通过；参考高清、音轨相似度、FastH3、完整冷/热对比、真实故障恢复和逐任务精确账单成本尚未验证；一次动态验收也不代表所有提示词都能获得相同效果。

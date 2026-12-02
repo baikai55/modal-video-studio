@@ -26,6 +26,8 @@
 ## 上传
 - `POST /api/uploads` multipart `file` → `{id:string,url:string,width:number,height:number}`。只接收 PNG/JPEG/WebP，最大 10MiB，解码校验。
 - `GET /api/uploads/{id}` → 登录保护的图片响应。
+- `GET /api/uploads/unused` 返回当前身份拥有、没有任何任务引用的素材 `{uploads:[{id,kind,width,height,bytes,created_at}]}`。清理窗口另行隐藏本页草稿使用的素材。
+- `DELETE /api/uploads/{id}` 手动删除本人闲置素材。同一事务内检查归属和所有任务的引用。素材已被引用返回 409，其他身份或不存在返回 404。全站上传素材共用 1 GiB，成片另有 1 GiB，两项均按落盘字节数计算。
 
 ### 新增视频素材与类型
 
@@ -48,15 +50,16 @@
 | motion / edit | 1–4张reference_image_ids＋1段reference_video_id | Ref2VA |
 
 旧请求省略mode时按input_id推断image或text；不匹配的输入、类型错误、不存在或重复的素材ID拒绝提交。参考图顺序对应`<Picture 1>`至`<Picture 4>`，视频对应`<Video 1>`；提示词保持用户原文，不隐式改写。开启声音参考需有带音轨的视频，仅适用于reference/motion/edit；音轨标签为`<Audio 1>`。Job返回`reference_video_has_audio`供沿用参数时选择声音，返回mode及全部素材字段（参考图为数组），旧记录迁移不改变用量历史。
-- `GET /api/jobs?limit=30` → `{jobs:Job[]}`（最新在前）；管理员返回全部，朋友仅返回所属 Key 的任务。
+- `GET /api/jobs?limit=30&before=...` 返回 `{jobs:Job[],next_cursor:string|null}`。第一页省略 before，下一页传入上次返回的游标。按创建时间和任务 ID 倒序，每次最多 100 条。朋友仅看到所属 Key 的记录。
 - `GET /api/jobs/{id}` → Job。
+- `POST /api/jobs/{id}/recover` 对有远端调用编号的失败任务返回 202 和 Job，状态为 `recovering`。单执行器按原任务 ID 从 Modal 输出卷读取记录和 MP4。历史任务同样适用。状态不符返回 409，跨身份返回 404。Job 的 `can_recover` 表示可以尝试取回，卷内是否有成片以实际读取为准。
 - `POST /api/jobs/{id}/cancel` → Job。排队任务可取消，运行任务明确返回不支持即时取消，避免承诺停止计费。
 - `DELETE /api/jobs/{id}` → `{deleted:true}`，仅完成/失败/取消任务可删。
 - `GET /api/jobs/{id}/video` → 登录保护的视频（支持 Range）。
 - `GET /api/jobs/{id}/download` → 登录保护的附件 MP4。
 
 Job 字段：`id,owner_name,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics`。owner_name为所属 Key 的当前备注，管理员作品为“管理员”。
-status: queued / starting / running / succeeded / failed / cancelled。
+status: queued / starting / running / recovering / succeeded / failed / cancelled。
 metrics 为 null 或 `{generation_seconds?:number,total_seconds?:number,output_bytes?:number,startup_seconds?:number,other_seconds?:number,is_cold_start?:boolean,container_id?:string}`，不得伪装成本实测。generation_seconds 包含模型加载；startup_seconds 仅为本次 ComfyUI 进程启动。
 输入种类由mode及素材字段决定；只有旧记录回退到input_id推断。video_url/download_url 未成功时为 null。
 

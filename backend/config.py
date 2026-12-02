@@ -7,6 +7,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+ONE_GIB = 1024**3
+
+
 def env_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -33,9 +36,9 @@ class Settings:
     max_upload_pixels: int = 24_000_000
     max_video_upload_bytes: int = 50 * 1024 * 1024
     max_normalized_video_bytes: int = 20 * 1024 * 1024
-    max_upload_storage_bytes: int = 512 * 1024 * 1024
+    max_upload_storage_bytes: int = ONE_GIB
     max_output_bytes: int = 500 * 1024 * 1024
-    max_storage_bytes: int = 5 * 1024 * 1024 * 1024
+    max_storage_bytes: int = ONE_GIB
     min_free_disk_bytes: int = 512 * 1024 * 1024
     poll_seconds: float = 3.0
     job_timeout_seconds: int = 3600
@@ -66,7 +69,8 @@ class Settings:
             public_url=os.getenv("MVS_PUBLIC_URL", "").rstrip("/"),
             cookie_secure=env_bool("MVS_COOKIE_SECURE", True),
             max_queue=max(1, min(20, int(os.getenv("MVS_MAX_QUEUE", "5")))),
-            max_storage_bytes=int(os.getenv("MVS_MAX_STORAGE_BYTES", str(5 * 1024**3))),
+            max_upload_storage_bytes=int(os.getenv("MVS_MAX_UPLOAD_STORAGE_BYTES", str(ONE_GIB))),
+            max_storage_bytes=int(os.getenv("MVS_MAX_STORAGE_BYTES", str(ONE_GIB))),
             min_free_disk_bytes=int(os.getenv("MVS_MIN_FREE_DISK_BYTES", str(512 * 1024**2))),
             poll_seconds=max(0.2, float(os.getenv("MVS_POLL_SECONDS", "3"))),
             job_timeout_seconds=max(60, int(os.getenv("MVS_JOB_TIMEOUT_SECONDS", "3600"))),
@@ -98,6 +102,8 @@ class Settings:
         if (billing_url.scheme != "https" or billing_url.netloc != "modal.com"
                 or any(char.isspace() for char in self.modal_billing_url)):
             raise ValueError("MVS_MODAL_BILLING_URL 必须是 https://modal.com 的官方页面")
+        if self.max_upload_storage_bytes <= 0:
+            raise ValueError("上传素材总存储上限必须大于零")
         if self.max_storage_bytes < self.max_output_bytes or self.min_free_disk_bytes < 0:
             raise ValueError("视频存储上限必须至少容纳一个最大视频文件")
         price_values = (self.monthly_budget_usd, self.included_credit_usd, self.gpu_usd_per_second,

@@ -131,6 +131,10 @@ class JobWorker:
 
     async def process(self, job: dict) -> None:
         try:
+            if job["status"] == "recovering":
+                result = await asyncio.to_thread(self.provider.saved_result, job["id"])
+                await asyncio.to_thread(self.save_result, job, result)
+                return
             if not job["call_id"]:
                 if not self.provider.configured():
                     raise ProviderError("Modal 尚未配置，任务没有提交到 GPU")
@@ -171,7 +175,13 @@ class JobWorker:
                         if known_metrics:
                             # Keep known GPU time even if result transfer later fails.
                             self.db.update_job(job["id"], metrics=json.dumps(known_metrics))
-                    await asyncio.to_thread(self.save_result, job, result)
+                    try:
+                        await asyncio.to_thread(self.save_result, job, result)
+                    except ProviderError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("Result transfer failed for job %s (%s)", job["id"], type(exc).__name__)
+                        raise ProviderError("生成服务已返回结果，网站取回成片失败。可在作品详情中重新取回。") from None
                     return
                 started = datetime.fromisoformat(job["started_at"]).timestamp()
                 if time.time() - started > self.settings.job_timeout_seconds + 300:
@@ -183,7 +193,8 @@ class JobWorker:
             logger.error("Job %s failed (%s)", job["id"], type(exc).__name__)
             self.db.update_job(
                 job["id"], status="failed", completed_at=now(),
-                error="任务处理失败，未自动重新生成。请查看服务状态与 Modal 任务记录。",
+                error=("成片取回失败，请检查输出卷文件和网站连接后重新取回。" if job["status"] == "recovering"
+                       else "任务处理失败，未自动重新生成。请查看服务状态与 Modal 任务记录。"),
             )
 
     def save_result(self, job: dict, result: object) -> None:
@@ -197,7 +208,7 @@ class JobWorker:
         temporary = output_dir / f"{job['id']}.part"
         temporary.unlink(missing_ok=True)
         try:
-            size = self.provider.download(output_path, temporary, self.settings.max_output_bytes)
+            self.provider.download(output_path, temporary, self.settings.max_output_bytes)
             size = temporary.stat().st_size
             if size < 12 or size > self.settings.max_output_bytes:
                 raise ProviderError("生成的视频文件为空或超过大小限制")
@@ -210,6 +221,9 @@ class JobWorker:
             if used + size > self.settings.max_storage_bytes:
                 raise ProviderError("生成后的视频超过总存储上限，文件仍可在 Modal 输出卷检查")
             metrics = clean_metrics(result.get("metrics"))
+            reported_size = metrics.get("output_bytes")
+            if reported_size is not None and reported_size != size:
+                raise ProviderError("成片未完整取回，请重新取回原任务的成片")
             metrics["output_bytes"] = size
             temporary.replace(target)
             self.db.update_job(

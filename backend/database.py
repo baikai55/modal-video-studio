@@ -9,11 +9,16 @@ from typing import Iterator
 
 from .config import Settings
 from .measurements import clean_metrics
-from .generation import model_for_mode, reference_ids
+from .generation import model_for_mode, reference_ids, selected_uploads
 
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def referenced_upload_ids(connection) -> set[str]:
+    rows = connection.execute("SELECT input_id,end_input_id,reference_image_ids,reference_video_id FROM jobs")
+    return {upload_id for row in rows for upload_id, _ in selected_uploads(dict(row))}
 
 
 class Database:
@@ -156,7 +161,8 @@ class Database:
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM jobs WHERE status IN ('starting', 'running') ORDER BY created_at LIMIT 1"
+                """SELECT * FROM jobs WHERE status IN ('starting','running','recovering')
+                   ORDER BY (status='recovering'), created_at LIMIT 1"""
             ).fetchone()
             if row:
                 return dict(row)
@@ -191,6 +197,7 @@ def public_job(row: dict) -> dict:
     result["reference_video_id"] = row.get("reference_video_id")
     result["reference_video_use_audio"] = bool(row.get("reference_video_use_audio", False))
     result["reference_video_has_audio"] = bool(row.get("reference_video_has_audio", False))
+    result["can_recover"] = row["status"] == "failed" and bool(row.get("call_id"))
     result["model"] = model_for_mode(result["mode"])
     done = row["status"] == "succeeded"
     result["video_url"] = f"/api/jobs/{row['id']}/video" if done else None

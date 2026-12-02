@@ -11,6 +11,7 @@ import time
 import uuid
 import warnings
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -23,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_
 
 from .config import PRESETS, Settings
 from .billing import BillingReader
-from .database import Database, now, public_job
+from .database import Database, now, public_job, referenced_upload_ids
 from .provider import ModalProvider, OfflineProvider, Provider
 from .request_limits import RequestLimitMiddleware, request_limit
 from .generation import DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, GenerationMode, MAX_REFERENCE_IMAGES, REFERENCE_MODES, frames_for_duration, selected_uploads, validate_selection
@@ -403,7 +404,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         return {
             "provider": settings.provider, "configured": configured, "model": settings.model,
             "gpu": settings.gpu, "max_concurrent": 1,
-            "active_jobs": counts.get("starting", 0) + counts.get("running", 0),
+            "active_jobs": sum(counts.get(state, 0) for state in ("starting", "running", "recovering")),
             "queued_jobs": counts.get("queued", 0),
             "output_bytes": sum(int(json.loads(row[0] or "{}").get("output_bytes", 0)) for row in metrics),
             "message": message,
@@ -461,7 +462,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                 check_share_key(connection, share_key_id)
                 used = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM uploads").fetchone()[0]
                 if used + len(data) > settings.max_upload_storage_bytes:
-                    raise HTTPException(409, "上传素材存储已满，请清理历史任务或联系管理员")
+                    raise HTTPException(409, "上传素材空间已满，请到作品页清理闲置素材，或删除不再需要的作品")
                 if shutil.disk_usage(settings.data_dir).free < settings.min_free_disk_bytes + len(data):
                     raise HTTPException(507, "服务器磁盘空间不足")
                 path.write_bytes(data)
@@ -510,6 +511,32 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         finally:
             await file.close()
 
+    @app.get("/api/uploads/unused", dependencies=auth)
+    def unused_uploads(identity: dict = Depends(require_auth)):
+        with database.connection() as connection:
+            connection.execute("BEGIN")
+            used_ids = referenced_upload_ids(connection)
+            rows = connection.execute("""SELECT id,kind,width,height,bytes,created_at FROM uploads
+                                         WHERE share_key_id IS ? ORDER BY created_at DESC,id DESC""",
+                                      (identity["share_key_id"],))
+            return {"uploads": [dict(row) for row in rows if row["id"] not in used_ids]}
+
+    @app.delete("/api/uploads/{upload_id}", dependencies=auth)
+    def delete_unused_upload(upload_id: str, identity: dict = Depends(require_auth)):
+        valid_id(upload_id)
+        with database.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT path FROM uploads WHERE id=? AND share_key_id IS ?",
+                                     (upload_id, identity["share_key_id"])).fetchone()
+            if not row:
+                raise HTTPException(404, "未找到该素材")
+            if upload_id in referenced_upload_ids(connection):
+                raise HTTPException(409, "已有任务使用这份素材，请保留")
+            path = safe_file(settings.data_dir, row["path"])
+            connection.execute("DELETE FROM uploads WHERE id=?", (upload_id,))
+            path.unlink(missing_ok=True)
+        return {"deleted": True}
+
     @app.get("/api/uploads/{upload_id}", dependencies=auth)
     def uploaded_file(upload_id: str, identity: dict = Depends(require_auth)):
         valid_id(upload_id)
@@ -555,16 +582,29 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         return public_job(database.job(job_id))
 
     @app.get("/api/jobs", dependencies=auth)
-    def list_jobs(limit: int = Query(default=30, ge=1, le=100), identity: dict = Depends(require_auth)):
+    def list_jobs(limit: int = Query(default=30, ge=1, le=100), before: str | None = Query(default=None, max_length=80),
+                  identity: dict = Depends(require_auth)):
+        cursor_time, cursor_id = "", ""
+        if before is not None:
+            cursor_time, _, cursor_id = before.partition("|")
+            try:
+                datetime.fromisoformat(cursor_time)
+            except ValueError:
+                raise HTTPException(422, "作品分页位置无效") from None
+            if len(cursor_id) != 32 or any(c not in "0123456789abcdef" for c in cursor_id):
+                raise HTTPException(422, "作品分页位置无效")
         with database.connection() as connection:
             rows = connection.execute("""SELECT jobs.*, COALESCE(uploads.has_audio,0) AS reference_video_has_audio,
                                               share_keys.name AS owner_name
                                        FROM jobs LEFT JOIN uploads ON uploads.id=jobs.reference_video_id
                                        LEFT JOIN share_keys ON share_keys.id=jobs.share_key_id
                                        WHERE (? OR jobs.share_key_id=?)
-                                       ORDER BY jobs.created_at DESC LIMIT ?""",
-                                      (identity["role"] == "admin", identity["share_key_id"], limit)).fetchall()
-        return {"jobs": [public_job(dict(row)) for row in rows]}
+                                         AND (? IS NULL OR (jobs.created_at,jobs.id) < (?,?))
+                                       ORDER BY jobs.created_at DESC,jobs.id DESC LIMIT ?""",
+                                      (identity["role"] == "admin", identity["share_key_id"], before, cursor_time, cursor_id, limit + 1)).fetchall()
+        page = [public_job(dict(row)) for row in rows[:limit]]
+        cursor = f"{page[-1]['created_at']}|{page[-1]['id']}" if len(rows) > limit else None
+        return {"jobs": page, "next_cursor": cursor}
 
     def get_job_or_404(job_id: str, identity: dict) -> dict:
         valid_id(job_id)
@@ -575,6 +615,22 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
 
     @app.get("/api/jobs/{job_id}", dependencies=auth)
     def get_job(job_id: str, identity: dict = Depends(require_auth)):
+        return public_job(get_job_or_404(job_id, identity))
+
+    @app.post("/api/jobs/{job_id}/recover", dependencies=auth, status_code=202)
+    def recover_job(job_id: str, identity: dict = Depends(require_auth)):
+        valid_id(job_id)
+        with database.connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT status,call_id,share_key_id FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row or not can_access(row, identity):
+                raise HTTPException(404, "未找到该任务")
+            if row["status"] != "failed" or not row["call_id"]:
+                raise HTTPException(409, "仅可取回已派发且标为失败的原任务")
+            if not provider.configured():
+                raise HTTPException(503, "Modal 尚未配置，暂时无法取回成片")
+            connection.execute("UPDATE jobs SET status='recovering',completed_at=NULL,error=NULL WHERE id=?", (job_id,))
+            database.record_usage(connection, connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         return public_job(get_job_or_404(job_id, identity))
 
     @app.post("/api/jobs/{job_id}/cancel", dependencies=auth)
@@ -607,8 +663,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             database.record_usage(connection, row)
             connection.execute("UPDATE usage_ledger SET deleted=1 WHERE job_id=?", (job_id,))
             connection.execute("DELETE FROM jobs WHERE id=?", (job_id,))
-            remaining_ids = {upload_id for other in connection.execute("SELECT * FROM jobs")
-                             for upload_id, _ in selected_uploads(dict(other))}
+            remaining_ids = referenced_upload_ids(connection)
             for upload_id, _ in selected_uploads(dict(row)):
                 if upload_id in remaining_ids:
                     continue

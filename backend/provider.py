@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import asyncio
+import json
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
@@ -18,6 +19,7 @@ class Provider(Protocol):
     def configured(self) -> bool: ...
     def submit(self, payload: dict) -> str: ...
     def poll(self, call_id: str) -> dict | None: ...
+    def saved_result(self, job_id: str) -> dict: ...
     def download(self, output_path: str, target: Path, max_bytes: int) -> int: ...
     def billing_summary(self) -> dict: ...
 
@@ -52,6 +54,21 @@ class ModalProvider:
             return modal.FunctionCall.from_id(call_id).get(timeout=0)
         except TimeoutError:
             return None
+
+    def saved_result(self, job_id: str) -> dict:
+        import modal
+
+        volume = modal.Volume.from_name(self.settings.modal_output_volume)
+        try:
+            record = json.loads(b"".join(volume.read_file(f"{job_id}.json")))
+        except (FileNotFoundError, modal.exception.NotFoundError):
+            raise ProviderError("输出卷中还没有这条任务的成片记录，请确认原任务已完成、文件仍保留。") from None
+        except (ValueError, UnicodeError):
+            raise ProviderError("输出卷中的成片记录无法读取") from None
+        result = record.get("result") if isinstance(record, dict) else None
+        if not isinstance(result, dict) or result.get("output_path") != f"{job_id}.mp4":
+            raise ProviderError("输出卷中的成片记录与原任务不匹配")
+        return result
 
     def download(self, output_path: str, target: Path, max_bytes: int) -> int:
         import modal
@@ -96,6 +113,9 @@ class OfflineProvider:
 
     def poll(self, call_id: str) -> dict | None:
         raise ProviderError("离线测试模式无法查询 Modal 任务")
+
+    def saved_result(self, job_id: str) -> dict:
+        raise ProviderError("离线测试模式没有远端成片记录")
 
     def download(self, output_path: str, target: Path, max_bytes: int) -> int:
         raise ProviderError("离线测试模式没有真实视频可下载")

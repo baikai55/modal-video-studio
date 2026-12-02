@@ -310,6 +310,12 @@ button svg, a svg { flex-shrink: 0; }
 .delete-dialog h2 { font-size: 21px; font-weight: 550; color: #595854; margin-bottom: 12px; }
 .delete-dialog p { color: #7f7e7a; font-size: 13px; line-height: 1.9; margin-bottom: 25px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.older-works { display: flex; margin: 16px auto 0; }
+.unused-upload { display: grid; grid-template-columns: 96px 1fr; gap: 14px; align-items: center; padding: 12px 0; border-top: 1px solid #e6e5e1; }
+.unused-upload .material-preview { height: 64px; min-height: 0; }
+.unused-upload strong, .unused-upload small { display: block; }
+.unused-upload small { margin: 4px 0; }
+.unused-actions { display: flex; gap: 12px; }
 
 @keyframes rotate { to { transform: rotate(360deg); } }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }

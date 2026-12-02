@@ -11,15 +11,32 @@ import {
 import { errorMessage, request } from './api';
 import UsagePage from './UsagePage';
 import ShareKeysPage from './ShareKeysPage';
-import ReferenceInputs, { JobMaterials } from './ReferenceInputs';
+import ReferenceInputs, { JobMaterials, MediaPreview } from './ReferenceInputs';
 import { DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, VIDEO_FPS, framesForDuration, emptyMaterials, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
-import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus } from './types';
+import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus, type Upload } from './types';
 
-const activeStatuses: JobStatus[] = ['queued', 'starting', 'running'];
+const activeStatuses: JobStatus[] = ['queued', 'starting', 'running', 'recovering'];
+const WORKS_PAGE_SIZE = 30;
+const MAX_JOBS_PER_REQUEST = 100;
 const statusLabels: Record<JobStatus, string> = {
-  queued: '排队中', starting: '任务启动中', running: '处理中',
-  succeeded: '已完成', failed: '生成失败', cancelled: '已取消',
+  queued: '排队中', starting: '任务启动中', running: '处理中', recovering: '取回成片中',
+  succeeded: '已完成', failed: '任务失败', cancelled: '已取消',
 };
+
+interface JobsPage { jobs: Job[]; next_cursor: string | null; }
+
+async function loadVisibleJobs(count: number): Promise<JobsPage> {
+  const jobs: Job[] = [];
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ limit: String(Math.min(count - jobs.length, MAX_JOBS_PER_REQUEST)) });
+    if (cursor) query.set('before', cursor);
+    const page: JobsPage = await request<JobsPage>('/jobs?' + query);
+    jobs.push(...page.jobs);
+    cursor = page.next_cursor;
+  } while (cursor && jobs.length < count);
+  return { jobs, next_cursor: cursor };
+}
 
 function ModeIcon({ mode, size = 16 }: { mode: GenerationMode; size?: number }) {
   const Icon = { text: Sparkles, image: ImagePlus, keyframes: Images, reference: Layers3, motion: Activity, edit: Replace }[mode];
@@ -44,7 +61,10 @@ function clipDuration(job: Pick<Job, 'num_frames' | 'fps'>) {
 }
 
 function fileSize(bytes: number) {
-  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -164,6 +184,9 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const [status, setStatus] = useState<StudioStatus | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const visibleJobLimit = useRef(WORKS_PAGE_SIZE);
+  const [hasMoreJobs, setHasMoreJobs] = useState(false);
+  const [showUnusedUploads, setShowUnusedUploads] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -194,14 +217,14 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const mounted = useRef(true);
 
   const refresh = useCallback(async function refreshWorkspace(visible = false): Promise<void> {
+    if (visible) setRefreshing(true);
     if (requestBusy.current) { refreshPending.current = true; return; }
     requestBusy.current = true;
     const revision = dataRevision.current;
-    if (visible) setRefreshing(true);
     const results = await Promise.allSettled([
       request<StudioStatus>('/status'),
       request<{ presets: Preset[]; model: string }>('/presets'),
-      request<{ jobs: Job[] }>('/jobs?limit=30'),
+      loadVisibleJobs(visibleJobLimit.current),
     ]);
     if (mounted.current && revision === dataRevision.current) {
       const [statusResult, presetsResult, jobsResult] = results;
@@ -213,6 +236,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       }
       if (jobsResult.status === 'fulfilled') {
         setJobs(jobsResult.value.jobs);
+        setHasMoreJobs(jobsResult.value.next_cursor !== null);
         jobsRef.current = jobsResult.value.jobs;
       }
       const failed = results.find(result => result.status === 'rejected');
@@ -294,8 +318,8 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
         ...materialPayload(mode, materials),
       }) });
       dataRevision.current += 1;
-      setJobs(previous => [job, ...previous.filter(item => item.id !== job.id)].slice(0, 30));
-      jobsRef.current = [job, ...jobsRef.current.filter(item => item.id !== job.id)].slice(0, 30);
+      jobsRef.current = [job, ...jobsRef.current.filter(item => item.id !== job.id)].slice(0, visibleJobLimit.current);
+      setJobs(jobsRef.current);
       setCurrentJobId(job.id);
       window.requestAnimationFrame(() => document.getElementById('current-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
       setFilter('all');
@@ -305,14 +329,14 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     finally { setSubmitting(false); }
   }
 
-  async function cancel(job: Job) {
+  async function updateJob(job: Job, action: 'cancel' | 'recover') {
     setBusyId(job.id);
     try {
-      const updated = await request<Job>(`/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' });
+      const updated = await request<Job>(`/jobs/${encodeURIComponent(job.id)}/${action}`, { method: 'POST' });
       dataRevision.current += 1;
       setJobs(previous => previous.map(item => item.id === updated.id ? updated : item));
       jobsRef.current = jobsRef.current.map(item => item.id === updated.id ? updated : item);
-      setToast('已取消排队任务。');
+      setToast(action === 'recover' ? '已安排从原任务取回成片。' : '已取消排队任务。');
       void refresh();
     } catch (error) { setToast(errorMessage(error)); }
     finally { setBusyId(null); }
@@ -378,6 +402,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const selected = jobs.find(job => job.id === selectedId);
   const currentJob = jobs.find(job => job.id === currentJobId);
   const worksTitle = isAdmin ? '全部作品' : '我的作品';
+  const draftIds = new Set([materials.input, materials.end, ...materials.images, materials.video].flatMap(item => item ? [item.id] : []));
   const currentPreset = presets.find(preset => preset.id === presetId);
   const durationNumber = Number(duration);
   const validDuration = duration.trim() !== '' && Number.isInteger(durationNumber) && durationNumber >= MIN_DURATION_SECONDS && durationNumber <= MAX_DURATION_SECONDS;
@@ -471,9 +496,9 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
         <section className="result-panel" id="current-result" aria-label="本次生成预览">
           {currentJob ? <>
-            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} title="本次生成" />}
+            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} onRecover={() => void updateJob(currentJob, 'recover')} busy={busyId === currentJob.id} title="本次生成" />}
             <div className="result-footer"><p>任务和视频会保存在“{worksTitle}”，离开工作台后仍可查看。</p><button type="button" className="text-button" onClick={() => setPage('works')}>查看{worksTitle}<ArrowRight size={14} /></button>
-              {currentJob.status === 'queued' && <button type="button" className="secondary-button" disabled={busyId === currentJob.id} onClick={() => void cancel(currentJob)}>{busyId === currentJob.id ? <LoaderCircle className="spin" size={14} /> : <X size={14} />}取消排队</button>}
+              {currentJob.status === 'queued' && <button type="button" className="secondary-button" disabled={busyId === currentJob.id} onClick={() => void updateJob(currentJob, 'cancel')}>{busyId === currentJob.id ? <LoaderCircle className="spin" size={14} /> : <X size={14} />}取消排队</button>}
             </div>
           </> : <>
             <div className="result-intro"><div><h2>本次生成</h2><Clapperboard size={23} strokeWidth={1.4} /></div><p>提交后，这里会显示任务状态和完成的视频。生成成功后可直接播放、下载。</p></div>
@@ -494,12 +519,18 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
             <button className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>全部</button>
             <button className={filter === 'active' ? 'active' : ''} aria-pressed={filter === 'active'} onClick={() => setFilter('active')}>进行中{activeCount > 0 && <span>{activeCount}</span>}</button>
             <button className={filter === 'succeeded' ? 'active' : ''} aria-pressed={filter === 'succeeded'} onClick={() => setFilter('succeeded')}>已完成{completedCount > 0 && <span>{completedCount}</span>}</button>
-          </div><span className="gallery-sort">最近 30 条</span></div>
+          </div><button type="button" className="text-button" disabled={uploading || submitting} onClick={() => setShowUnusedUploads(true)}><Trash2 size={14} />清理闲置素材</button></div>
 
           {loading ? <div className="gallery-empty"><LoaderCircle size={27} className="spin" /><h3>正在载入作品</h3><p>稍等片刻，工作台马上就绪。</p></div>
             : filteredJobs.length === 0 ? <EmptyGallery filter={filter} hasJobs={jobs.length > 0} onCreate={() => { setPage('studio'); setFilter('all'); window.requestAnimationFrame(() => { promptInput.current?.focus(); document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }} />
             : <div className="works-grid">{filteredJobs.map(job => <JobCard key={job.id} job={job} now={now} busy={busyId === job.id}
-              onOpen={() => setSelectedId(job.id)} onCancel={() => void cancel(job)} onReuse={() => reuse(job)} onDelete={() => setDeleteJob(job)} />)}</div>}
+              onOpen={() => setSelectedId(job.id)} onCancel={() => void updateJob(job, 'cancel')} onReuse={() => reuse(job)} onDelete={() => setDeleteJob(job)} />)}</div>}
+
+          {hasMoreJobs && <button type="button" className="secondary-button older-works" disabled={refreshing} onClick={() => {
+            visibleJobLimit.current = jobs.length + WORKS_PAGE_SIZE;
+            dataRevision.current += 1;
+            void refresh(true);
+          }}>{refreshing ? '正在加载…' : '加载更早作品'}</button>}
 
           {activeCount > 0 && <div className="queue-note"><Clock3 size={14} /><span>任务状态自动更新。等待模型启动和生成期间，无需一直停留在此页面。</span></div>}
           {!loading && jobs.length > 0 && <div className="gallery-footnote"><span>{isAdmin ? '管理员可管理全部作品' : '作品仅你和管理员可见'}</span>{status && status.output_bytes > 0 && <span>已保存 {fileSize(status.output_bytes)}</span>}</div>}
@@ -515,7 +546,8 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     </main>
 
     {toast && <div className="toast" role="status"><Info size={17} /><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
-    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} title="作品详情" /></Modal>}
+    {showUnusedUploads && <Modal label="清理闲置素材" onClose={() => setShowUnusedUploads(false)}><UnusedUploads draftIds={draftIds} /></Modal>}
+    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} onRecover={() => void updateJob(selected, 'recover')} busy={busyId === selected.id} title="作品详情" /></Modal>}
     {deleteJob && <Modal label="删除作品" onClose={() => { if (!busyId) setDeleteJob(null); }}>
       <div className="delete-dialog"><span className="delete-icon"><Trash2 size={23} /></span><h2>删除这条{deleteJob.status === 'succeeded' ? '作品' : '记录'}？</h2><p>对应的视频文件与作品记录会移除，已记录的用量会保留。删除后无法恢复，请先下载想保留的作品。</p><div className="dialog-actions"><button className="secondary-button" onClick={() => setDeleteJob(null)} disabled={busyId === deleteJob.id}>保留</button><button className="danger-button" onClick={() => void remove()} disabled={busyId === deleteJob.id}>{busyId === deleteJob.id ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}确认删除</button></div></div>
     </Modal>}
@@ -555,9 +587,9 @@ function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onDelete }: {
         {active ? <span className={`pending-symbol ${job.status !== 'queued' ? 'symbol-working' : ''}`}>{job.status === 'queued' ? <Clock3 size={27} strokeWidth={1.2} /> : <Aperture size={29} strokeWidth={1.3} />}</span>
           : job.status === 'failed' ? <CircleAlert size={28} strokeWidth={1.2} /> : <Film size={28} strokeWidth={1.1} />}
         <strong>{statusLabels[job.status]}</strong>
-        <span>{job.status === 'queued' ? '前面的任务完成后开始' : job.status === 'starting' ? '正在提交到生成服务' : job.status === 'running' ? '等待资源、加载模型或生成视频' : job.status === 'failed' ? '查看详情了解原因' : '可以沿用描述再次创作'}</span>
+        <span>{job.status === 'queued' ? '前面的任务完成后开始' : job.status === 'starting' ? '正在提交到生成服务' : job.status === 'running' ? '等待资源、加载模型或生成视频' : job.status === 'recovering' ? '正在取回原任务的成片' : job.status === 'failed' ? '查看详情了解原因' : '可以沿用描述再次创作'}</span>
         {job.status === 'running' && elapsed !== null && <span>已等待 {formatDuration(elapsed)}</span>}
-        {active && <div className="stage-dots" aria-hidden="true">{['queued', 'starting', 'running'].map((step, index) => <i key={step} className={index <= activeStatuses.indexOf(job.status) ? 'on' : ''} />)}</div>}
+        {active && job.status !== 'recovering' && <div className="stage-dots" aria-hidden="true">{['queued', 'starting', 'running'].map((step, index) => <i key={step} className={index <= activeStatuses.indexOf(job.status) ? 'on' : ''} />)}</div>}
       </div>}
       <span className="preview-mode"><ModeIcon mode={mode} size={11} />{modeInfo(mode).label}</span>
     </button>
@@ -600,15 +632,56 @@ function Modal({ label, children, onClose, wide = false }: { label: string; chil
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><div ref={dialog} className={`modal-dialog ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={label}><button className="modal-close icon-button" onClick={onClose} aria-label="关闭弹窗"><X size={19} /></button>{children}</div></div>;
 }
 
-function JobDetail({ job, now, onReuse, title }: { job: Job; now: number; onReuse: () => void; title: string }) {
+function UnusedUploads({ draftIds }: { draftIds: Set<string> }) {
+  type Item = Pick<Upload, 'id' | 'kind' | 'width' | 'height'> & { bytes: number; created_at: string };
+  const [items, setItems] = useState<Item[] | null>(null);
+  const [removeId, setRemoveId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ uploads: Item[] }>('/uploads/unused', { signal: controller.signal })
+      .then(data => setItems(data.uploads))
+      .catch(issue => { if (!controller.signal.aborted) setError(errorMessage(issue)); });
+    return () => controller.abort();
+  }, []);
+  async function remove(id: string) {
+    setBusy(true);
+    setError('');
+    try {
+      await request('/uploads/' + id, { method: 'DELETE' });
+      setItems(list => list?.filter(item => item.id !== id) ?? null);
+      setRemoveId(null);
+    } catch (issue) { setError(errorMessage(issue)); }
+    finally { setBusy(false); }
+  }
+  const available = items?.filter(item => !draftIds.has(item.id));
+  return <section className="delete-dialog unused-uploads"><h2>清理闲置素材</h2>
+    <p>可删除自己上传、且未被作品或当前草稿使用的素材。删除后可释放上传空间。</p>
+    {error && <div role="alert" className="form-error">{error}</div>}
+    {!items && !error && <p role="status">正在读取素材…</p>}
+    {available?.length === 0 && <p>没有可清理的素材。</p>}
+    {available?.map(item => <div key={item.id} className="unused-upload">
+      <div className="material-preview"><MediaPreview value={{ ...item, url: '/api/uploads/' + item.id }} title={item.kind === 'video' ? '参考视频' : '参考图片'} /></div>
+      <div><strong>{item.kind === 'video' ? '参考视频' : '参考图片'} · {fileSize(item.bytes)}</strong><small>{formatDate(item.created_at)}</small>
+        {removeId === item.id ? <div className="unused-actions">
+          <button className="text-button" disabled={busy} onClick={() => setRemoveId(null)}>保留</button>
+          <button className="text-button delete-button" disabled={busy} onClick={() => void remove(item.id)}>确认删除</button>
+        </div> : <button className="text-button" disabled={busy} onClick={() => setRemoveId(item.id)}>删除素材</button>}
+      </div>
+    </div>)}
+  </section>;
+}
+
+function JobDetail({ job, now, onReuse, onRecover, busy, title }: { job: Job; now: number; onReuse: () => void; onRecover: () => void; busy: boolean; title: string }) {
   return <div className="job-detail">
     <div className="detail-heading"><span className="eyebrow">YOUR CREATION</span><h2>{title}</h2></div>
     {job.status === 'succeeded' && job.video_url ? <video className="detail-video" src={job.video_url} controls playsInline preload="metadata" />
       : <div className={`detail-placeholder ${job.status === 'failed' ? 'detail-error' : ''}`}>
         {activeStatuses.includes(job.status) ? <Aperture size={38} className={job.status !== 'queued' ? 'spin-slow' : ''} strokeWidth={1} /> : <Film size={38} strokeWidth={1} />}
         <h3>{statusLabels[job.status]}</h3>
-        <p>{job.status === 'failed' ? job.error || '这次任务未能完成，可以调整描述或规格后重试。' : job.status === 'queued' ? '任务正在队列中等待。' : job.status === 'cancelled' ? '任务已取消，没有继续生成。' : '任务可能正在等待资源、加载模型或生成视频，完成后会自动更新。'}</p>
-        {job.started_at && activeStatuses.includes(job.status) && <span>已等待 {formatDuration((now - new Date(job.started_at).getTime()) / 1000)}</span>}
+        <p>{job.status === 'failed' ? job.error || '这次任务未能完成，请查看任务记录。' : job.status === 'recovering' ? '正在从原任务的输出卷取回成片，完成后即可播放。' : job.status === 'queued' ? '任务正在队列中等待。' : job.status === 'cancelled' ? '任务已取消，没有继续生成。' : '任务可能正在等待资源、加载模型或生成视频，完成后会自动更新。'}</p>
+        {job.started_at && activeStatuses.includes(job.status) && job.status !== 'recovering' && <span>已等待 {formatDuration((now - new Date(job.started_at).getTime()) / 1000)}</span>}
       </div>}
     <div className="detail-content"><div className="detail-topline"><StatusBadge status={job.status} /><time>{formatDate(job.created_at)}</time></div><label>画面描述</label><p className="detail-prompt">{job.prompt}</p>
       <dl className="detail-properties"><div><dt>生成方式</dt><dd>{modeInfo(jobMode(job)).label}</dd></div><div><dt>分辨率</dt><dd>{job.width} × {job.height}</dd></div><div><dt>时长 / 帧率</dt><dd>{clipDuration(job)} / {job.fps} FPS</dd></div><div><dt>随机种子</dt><dd>{job.seed}</dd></div><div><dt>生成模型</dt><dd>{job.model || modelForMode(jobMode(job))}</dd></div>
@@ -617,7 +690,9 @@ function JobDetail({ job, now, onReuse, title }: { job: Job; now: number; onReus
         {job.metrics?.output_bytes !== undefined && <div><dt>文件大小</dt><dd>{fileSize(job.metrics.output_bytes)}</dd></div>}
       </dl>
       <JobMaterials job={job} />
-      <div className="detail-actions"><button className="secondary-button" onClick={onReuse}><Copy size={15} /> 沿用参数</button>{job.download_url && <a className="primary-button" href={job.download_url}><ArrowDownToLine size={16} /> 下载视频</a>}</div>
+      <div className="detail-actions"><button className="secondary-button" onClick={onReuse}><Copy size={15} /> 沿用参数</button>
+        {job.can_recover && <button className="primary-button" disabled={busy} onClick={onRecover}><ArrowDownToLine size={16} />重新取回成片</button>}
+        {job.download_url && <a className="primary-button" href={job.download_url}><ArrowDownToLine size={16} /> 下载视频</a>}</div>
     </div>
   </div>;
 }

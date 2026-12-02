@@ -11,7 +11,7 @@ import './usage.css';
 
 const PAGE_SIZE = 20;
 const jobLabels: Record<string, string> = {
-  queued: '排队中', starting: '启动中', running: '处理中',
+  queued: '排队中', starting: '启动中', running: '处理中', recovering: '取回成片中',
   succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
 const measurementLabels: Record<UsageRecord['measurement_status'], string> = {

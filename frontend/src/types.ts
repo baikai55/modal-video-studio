@@ -1,4 +1,4 @@
-export type JobStatus = 'queued' | 'starting' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+export type JobStatus = 'queued' | 'starting' | 'running' | 'recovering' | 'succeeded' | 'failed' | 'cancelled';
 export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit';
 export interface SessionIdentity { role: 'admin' | 'guest'; name: string; }
 export type SessionResponse = { authenticated: false } | ({ authenticated: true } & SessionIdentity);
@@ -29,6 +29,7 @@ export interface Job {
   num_frames: number;
   fps: number;
   error: string | null;
+  can_recover: boolean;
   video_url: string | null;
   download_url: string | null;
   metrics: {

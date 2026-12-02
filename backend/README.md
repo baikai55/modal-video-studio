@@ -26,7 +26,8 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 | `MVS_PUBLIC_URL` | 可选，如 `https://video.example.com`；同源验证允许此网站 |
 | `MVS_COOKIE_SECURE` | `true`；本地 HTTP 开发才设 `false` |
 | `MVS_MAX_QUEUE` | `5`，排队任务上限（另允许一个正在运行的任务） |
-| `MVS_MAX_STORAGE_BYTES` | `5368709120`，成片总存储上限约5 GiB |
+| `MVS_MAX_UPLOAD_STORAGE_BYTES` | `1073741824`，全站规范化后的图片和参考视频共用 1 GiB |
+| `MVS_MAX_STORAGE_BYTES` | `1073741824`，全站已保存成片共用 1 GiB |
 | `MVS_MIN_FREE_DISK_BYTES` | `536870912`，保留磁盘余量，派发前再预留单文件500 MiB空间 |
 | `MVS_JOB_TIMEOUT_SECONDS` | `3600`；超过该值另加300秒等待缓冲后提示人工检查，覆盖45分钟GPU上限及返回余量 |
 | `MVS_WORKER_ENABLED` | `true`；测试可关闭后台执行器 |
@@ -45,6 +46,7 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 
 - `queued` 尚未派发，可以取消。
 - `starting` 正在向 Modal 派发任务。
+- `recovering` 用户在作品详情请求取回既有成片。执行器只读取原任务的结果记录及视频，可在重启后继续。
 - `running` Modal 已接受任务，包括等待、容器冷启动、模型加载、生成、取回结果。此状态不代表模型已经开始采样。
 - 已存储 `call_id` 的任务在服务重启后恢复轮询，绝不重新生成。
 - 如果服务在派发过程中崩溃，尚未保存 `call_id`，重启将其标为失败并提示人工检查 Modal。远程提交和 SQLite 不存在跨系统事务，不能保证这一窗口内是否已经创建了远程任务；因此不会自动重试。
@@ -53,7 +55,7 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 
 ## 数据保护与限制
 
-静态上传只接受能实际解码的 PNG/JPEG/WebP，去除 EXIF/元数据后重新编码为 JPEG；单图片10 MiB、2400万像素，上传总量512 MiB。删除最后一个引用某图片的历史任务时同时清理其图片。没有被任务引用的孤立上传可在停服务并备份后由维护脚本清理，不能直接删除 SQLite 中仍被引用的文件。
+静态上传只接受能实际解码的 PNG/JPEG/WebP，去除 EXIF/元数据后重新编码为 JPEG。单图片最多 10 MiB、2400 万像素。规范化图片与参考视频合计最多 1 GiB。删除最后一个引用某素材的任务时会回收关联文件。本人未用于任何任务的上传可在作品页逐项清理。
 
 `/api/status.configured` 仅表示令牌等配置存在，不等于已验证模型下载和 GPU 推理。费用不作虚假精确估计，metrics 仅记录 worker 实际返回的耗时与本地实际文件大小。
 

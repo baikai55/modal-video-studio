@@ -115,7 +115,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
           {value.useVideoAudio && <button type="button" className="reference-tag" disabled={busy} onClick={() => onInsertTag('<Audio 1>')} title="把 <Audio 1> 插入描述"><Volume2 size={12} />{'<Audio 1>'}<Plus size={11} /></button>}
         </> : <p>{value.video.has_audio === false ? '这段视频没有音轨，只能参考画面。' : '这段视频的音轨信息未记录，重新上传后可确认是否支持声音参考。'}</p>}
       </div>}
-      <p className="material-hint">MP4 / MOV / WebM，2–5.2 秒，不超过 50 MiB。上传后统一为 24fps、最长边 960 像素；带音轨的视频可选择同时参考声音。输出仍约 5.2 秒。</p>
+      <p className="material-hint">MP4 / MOV / WebM，2–5.2 秒，不超过 50 MiB。上传后统一为 24fps、最长边 960 像素；带音轨的视频可选择同时参考声音。成片时长使用下方填写的秒数。</p>
     </>}
     <p className="material-hint">图片支持 JPG / PNG / WebP，每张不超过 10 MiB。</p>
     {error && <div className="form-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div>}

@@ -1,16 +1,27 @@
 # 前后端与 GPU 契约 v2
 
-所有 API 以 `/api` 开头。除 health/login 外均需 HttpOnly 会话 Cookie。错误 JSON：`{"detail":"中文可读信息"}`。日期为 ISO8601 UTC。前端每 3 秒刷新未完成任务。
+所有 API 以 `/api` 开头。除 health/session/login/logout 外均需 HttpOnly 会话 Cookie。错误 JSON：`{"detail":"中文可读信息"}`。日期为 ISO8601 UTC。前端每 3 秒刷新未完成任务。
 
 ## 认证
 - `GET /api/health` → `{status:"ok"}`（不得泄露配置）。
-- `GET /api/auth/session` → `{authenticated:boolean}`。
-- `POST /api/auth/login` JSON `{password:string}` → `{authenticated:true}`，设置 Cookie。
+- `GET /api/auth/session` → 未登录为 `{authenticated:false}`，已登录为 `{authenticated:true,role:"admin"|"guest",name:string}`。
+- `POST /api/auth/login` JSON `{password:string}` 或 `{key:string}`，二者必须且只能提供一个 → `{authenticated:true,role:"admin"|"guest",name:string}`，设置 Cookie。管理员沿用原密码；朋友使用分享 Key。
 - `POST /api/auth/logout` → `{authenticated:false}`。
 
+## 分享 Key（仅管理员）
+
+- `GET /api/share-keys` → `{keys:ShareKey[]}`，按创建时间倒序。
+- `POST /api/share-keys` JSON `{name:string,key:string}` → ShareKey，HTTP 201。
+- `PATCH /api/share-keys/{id}` JSON `{name?:string,key?:string,enabled?:boolean}` → ShareKey，至少修改一项。
+- `DELETE /api/share-keys/{id}` → `{deleted:true}`。不存在时返回404；立即撤销已有会话，保留作品、素材和用量台账，作品与素材归管理员管理。重新创建相同 Key 使用新的归属ID，不能访问原身份的作品。
+- ShareKey：`{id,name,enabled,created_at}`，不返回 Key 明文或摘要。备注去除首尾空白后不能为空，最多80字符；Key为4–128字符，不能包含空白，不能与其它 Key 重复。前端“随机生成”使用浏览器随机数生成16位十六进制 Key。
+- Key使用摘要保存。修改 Key 或禁用会立即使该 Key 的既有会话失效；重新启用后仍需重新登录。修改备注/Key保留同一归属ID和历史作品。
+- 管理员可管理全部作品与素材；朋友只访问、复用和管理所属 Key 的内容。跨 Key 的任务、素材、播放、下载、取消和删除请求返回404。任务归属由服务端会话确定，客户端不能指定。
+- 旧任务和旧素材迁移后归管理员。全站仍共用现有单 GPU 队列及原有存储上限；禁用 Key 不取消已经提交的任务。
+
 ## 工作台
-- `GET /api/status` → `{provider:"modal"|"fake", configured:boolean, model:string, gpu:string, max_concurrent:1, active_jobs:number, queued_jobs:number, output_bytes:number, message:string}`。configured 只表示后端所需配置存在，不代表 GPU 实测成功。
-- `GET /api/presets` → `{presets:[{id:"preview"|"standard"|"hd",label:string,width:number,height:number,num_frames:number,fps:24,description:string}],model:string}`。H3 采用 17k+5 帧数网格，三档均为124帧（约5.2秒），preview=768x512、standard=960x544、hd=1344x768。
+- `GET /api/status` → `{provider:"modal"|"fake", configured:boolean, model:string, gpu:string, max_concurrent:1, active_jobs:number, queued_jobs:number, output_bytes:number, message:string}`。configured 只表示后端所需配置存在，不代表 GPU 实测成功。任务数量为共享队列统计，output_bytes为当前身份可见作品的总大小。
+- `GET /api/presets` → `{presets:[{id:"preview"|"standard"|"hd",label:string,width:number,height:number,num_frames:number,fps:24,description:string}],model:string}`。preview=768x512、standard=960x544、hd=1344x768。预设num_frames为默认5秒对应的124帧；任务时长可填写5–15秒整数，实际帧数按17k+5向上对齐，例如10秒为243帧（约10.13秒）、15秒为362帧（约15.08秒）。
 
 ## 上传
 - `POST /api/uploads` multipart `file` → `{id:string,url:string,width:number,height:number}`。只接收 PNG/JPEG/WebP，最大 10MiB，解码校验。
@@ -24,7 +35,7 @@
 - `GET /api/uploads/{id}`根据素材类型返回图片或MP4，均需登录，视频支持Range。返回错误不泄露探针原始日志、用户路径或凭据。
 
 ## 任务
-- `POST /api/jobs` JSON `{prompt:string,preset_id:"preview"|"standard"|"hd",seed:number|null,input_id:string|null}` → Job，HTTP 201。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
+- `POST /api/jobs` JSON `{prompt:string,preset_id:"preview"|"standard"|"hd",duration_seconds?:integer,seed:number|null,input_id:string|null}` → Job，HTTP 201。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames；历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
 
 新增可选字段：`mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（最多4张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
 
@@ -37,14 +48,14 @@
 | motion / edit | 1–4张reference_image_ids＋1段reference_video_id | Ref2VA |
 
 旧请求省略mode时按input_id推断image或text；不匹配的输入、类型错误、不存在或重复的素材ID拒绝提交。参考图顺序对应`<Picture 1>`至`<Picture 4>`，视频对应`<Video 1>`；提示词保持用户原文，不隐式改写。开启声音参考需有带音轨的视频，仅适用于reference/motion/edit；音轨标签为`<Audio 1>`。Job返回`reference_video_has_audio`供沿用参数时选择声音，返回mode及全部素材字段（参考图为数组），旧记录迁移不改变用量历史。
-- `GET /api/jobs?limit=30` → `{jobs:Job[]}`（最新在前）。
+- `GET /api/jobs?limit=30` → `{jobs:Job[]}`（最新在前）；管理员返回全部，朋友仅返回所属 Key 的任务。
 - `GET /api/jobs/{id}` → Job。
 - `POST /api/jobs/{id}/cancel` → Job。排队任务可取消，运行任务明确返回不支持即时取消，避免承诺停止计费。
 - `DELETE /api/jobs/{id}` → `{deleted:true}`，仅完成/失败/取消任务可删。
 - `GET /api/jobs/{id}/video` → 登录保护的视频（支持 Range）。
 - `GET /api/jobs/{id}/download` → 登录保护的附件 MP4。
 
-Job 字段：`id,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics`。
+Job 字段：`id,owner_name,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics`。owner_name为所属 Key 的当前备注，管理员作品为“管理员”。
 status: queued / starting / running / succeeded / failed / cancelled。
 metrics 为 null 或 `{generation_seconds?:number,total_seconds?:number,output_bytes?:number,startup_seconds?:number,other_seconds?:number,is_cold_start?:boolean,container_id?:string}`，不得伪装成本实测。generation_seconds 包含模型加载；startup_seconds 仅为本次 ComfyUI 进程启动。
 输入种类由mode及素材字段决定；只有旧记录回退到input_id推断。video_url/download_url 未成功时为 null。
@@ -61,6 +72,6 @@ GPU：默认L40S、4物理核CPU、64GiB系统内存；部署可显式选择A100
 
 ## 余额与用量
 
-`GET /api/usage` 为持久化项目用量估算；`GET /api/usage/billing` 为 Modal 公开 SDK 已入账账单。两个接口均需登录，完整字段、缓存和计量边界见 `USAGE_API.md`。
+`GET /api/usage` 为持久化项目用量估算；`GET /api/usage/billing` 为 Modal 公开 SDK 已入账账单。两个接口仅允许管理员，朋友请求返回403。完整字段、缓存和计量边界见 `USAGE_API.md`。
 
 GPU运行时诊断可含resource_usage.configured_runtime（default/a100-resident）与comfy_runtime_flags（固定附加参数列表）；当前网站不将它们加入Job或计费指标。a100-resident只允许A100-80GB部署，对照使用新job_id。

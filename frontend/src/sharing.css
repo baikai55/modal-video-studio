@@ -1,0 +1,53 @@
+.identity-label { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.work-owner { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sharing-page { padding-bottom: 40px; }
+.sharing-count { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.sharing-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); align-items: start; gap: 28px; }
+.sharing-create, .sharing-key-card { background: white; border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+.sharing-create h2, .sharing-list-heading h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.sharing-create h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 25px; }
+.sharing-create label, .sharing-edit label { display: block; font-size: 12px; font-weight: 550; margin-bottom: 9px; }
+.sharing-create input, .sharing-edit input, .issued-key input { min-width: 0; width: 100%; height: 44px; border: 1px solid #dfdeda; border-radius: 7px; padding: 0 12px; background: #fdfcf8; font-size: 13px; }
+.sharing-create input { margin-bottom: 20px; }
+.sharing-create form > button { width: 100%; }
+.sharing-note { border-top: 1px solid var(--line); margin-top: 23px; padding-top: 8px; font-size: 12px; color: var(--muted); line-height: 1.8; }
+.sharing-note p { margin: 12px 0 0; }
+.sharing-list-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+.sharing-key-card + .sharing-key-card { margin-top: 14px; }
+.sharing-key-heading { display: flex; align-items: flex-start; gap: 16px; justify-content: space-between; }
+.sharing-key-heading > div { min-width: 0; }
+.sharing-key-heading h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+.sharing-key-heading p { margin: 0; color: var(--muted); font-size: 11px; }
+.key-state { flex-shrink: 0; border-radius: 5px; padding: 5px 8px; font-size: 11px; background: #f0efec; color: #77736d; }
+.key-state.enabled { background: #eef3ec; color: #596d4e; }
+.sharing-key-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 15px; margin-top: 20px; }
+.share-key-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.sharing-create .share-key-label label, .sharing-edit .share-key-label label { margin: 0; }
+.key-delete-button { color: #a9392b; }
+.sharing-delete { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 12px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.sharing-delete-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
+.sharing-key-actions .secondary-button { min-height: 36px; padding: 7px 12px; font-size: 12px; }
+.sharing-edit { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.sharing-edit-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 10px; }
+.sharing-empty { display: flex; align-items: center; flex-direction: column; justify-content: center; gap: 13px; min-height: 240px; border: 1px dashed #dcd9d3; border-radius: 12px; color: #8c8378; text-align: center; padding: 24px; }
+.sharing-empty h3 { margin: 4px 0 0; color: var(--ink); font-size: 16px; font-weight: 550; }
+.sharing-empty p { margin: 0; font-size: 12px; line-height: 1.8; }
+.issued-key { border: 1px solid #d9e3d3; background: #f4f7f1; border-radius: 10px; padding: 20px; margin-bottom: 24px; }
+.issued-key strong { font-size: 14px; overflow-wrap: anywhere; }
+.issued-key p { font-size: 12px; line-height: 1.7; color: var(--muted); margin: 8px 0 14px; }
+.issued-key-copy { display: flex; align-items: center; gap: 10px; }
+.issued-key-copy input { flex: 1; }
+.issued-key-copy .secondary-button { flex-shrink: 0; }
+@media (max-width: 880px) {
+  .sharing-layout { grid-template-columns: 1fr; }
+  .sharing-create form { display: grid; grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) {
+  .identity-label { max-width: 95px; }
+  .sharing-page .workspace-intro { align-items: flex-start; flex-direction: column; gap: 14px; }
+  .sharing-create, .sharing-key-card { padding: 20px; }
+  .sharing-edit { grid-template-columns: 1fr; }
+  .issued-key { padding: 16px; }
+  .issued-key-copy { flex-wrap: wrap; }
+  .issued-key-copy input { flex-basis: 100%; }
+}

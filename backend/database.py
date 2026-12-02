@@ -63,6 +63,10 @@ class Database:
                     id INTEGER PRIMARY KEY, client TEXT NOT NULL, created_at REAL NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS login_attempts_client ON login_attempts(client, created_at);
+                CREATE TABLE IF NOT EXISTS share_keys (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+                    enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS usage_ledger (
                     job_id TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL,
                     started_at TEXT, completed_at TEXT, period_at TEXT NOT NULL,
@@ -80,10 +84,13 @@ class Database:
             db.execute("BEGIN IMMEDIATE")
             migrations = {
                 "uploads": {"kind": "TEXT NOT NULL DEFAULT 'image'", "duration": "REAL",
-                            "fps": "REAL", "num_frames": "INTEGER", "has_audio": "INTEGER NOT NULL DEFAULT 0"},
+                            "fps": "REAL", "num_frames": "INTEGER", "has_audio": "INTEGER NOT NULL DEFAULT 0",
+                            "share_key_id": "TEXT REFERENCES share_keys(id)"},
                 "jobs": {"mode": "TEXT", "end_input_id": "TEXT",
                          "reference_image_ids": "TEXT NOT NULL DEFAULT '[]'", "reference_video_id": "TEXT",
-                         "reference_video_use_audio": "INTEGER NOT NULL DEFAULT 0"},
+                         "reference_video_use_audio": "INTEGER NOT NULL DEFAULT 0",
+                         "share_key_id": "TEXT REFERENCES share_keys(id)"},
+                "sessions": {"share_key_id": "TEXT REFERENCES share_keys(id)"},
             }
             for table, additions in migrations.items():
                 columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -127,8 +134,10 @@ class Database:
 
     def job(self, job_id: str) -> dict | None:
         with self.connection() as db:
-            row = db.execute("""SELECT jobs.*, COALESCE(uploads.has_audio, 0) AS reference_video_has_audio
-                             FROM jobs LEFT JOIN uploads ON uploads.id=jobs.reference_video_id WHERE jobs.id=?""",
+            row = db.execute("""SELECT jobs.*, COALESCE(uploads.has_audio, 0) AS reference_video_has_audio,
+                                    share_keys.name AS owner_name
+                             FROM jobs LEFT JOIN uploads ON uploads.id=jobs.reference_video_id
+                             LEFT JOIN share_keys ON share_keys.id=jobs.share_key_id WHERE jobs.id=?""",
                              (job_id,)).fetchone()
             return dict(row) if row else None
 
@@ -175,6 +184,7 @@ def public_job(row: dict) -> dict:
         "started_at", "completed_at", "width", "height", "num_frames", "fps", "error",
     )
     result = {key: row[key] for key in keys}
+    result["owner_name"] = "管理员" if row["share_key_id"] is None else row["owner_name"]
     result["mode"] = row.get("mode") or ("image" if row.get("input_id") else "text")
     result["end_input_id"] = row.get("end_input_id")
     result["reference_image_ids"] = reference_ids(row)

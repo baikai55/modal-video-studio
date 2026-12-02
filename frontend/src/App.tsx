@@ -1,7 +1,7 @@
 import {
   Activity, Aperture, ArrowDownToLine, ArrowRight, ArrowUpRight, Check, CheckCircle2,
   ChevronDown, CircleAlert, Clock3, Clapperboard, Cloud, Copy, Film,
-  ImagePlus, Images, Info, Layers3, LayoutDashboard, LoaderCircle, LockKeyhole, LogOut, Play, Plus,
+  ImagePlus, Images, Info, KeyRound, Layers3, LayoutDashboard, LoaderCircle, LockKeyhole, LogOut, Play, Plus,
   RefreshCw, Replace, Settings2, ShieldCheck, Sparkles, Trash2, WalletCards, WandSparkles, X,
 } from 'lucide-react';
 import {
@@ -10,9 +10,10 @@ import {
 } from 'react';
 import { errorMessage, request } from './api';
 import UsagePage from './UsagePage';
+import ShareKeysPage from './ShareKeysPage';
 import ReferenceInputs, { JobMaterials } from './ReferenceInputs';
-import { emptyMaterials, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
-import type { GenerationMode, Job, JobStatus, MaterialSelection, Preset, StudioStatus } from './types';
+import { DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, VIDEO_FPS, framesForDuration, emptyMaterials, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
+import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus } from './types';
 
 const activeStatuses: JobStatus[] = ['queued', 'starting', 'running'];
 const statusLabels: Record<JobStatus, string> = {
@@ -55,13 +56,15 @@ function Brand({ compact = false }: { compact?: boolean }) {
 
 export default function App() {
   const [auth, setAuth] = useState<'loading' | 'anonymous' | 'authenticated' | 'unavailable'>('loading');
+  const [identity, setIdentity] = useState<SessionIdentity | null>(null);
   const [sessionError, setSessionError] = useState('');
 
   const checkSession = useCallback(async () => {
     setAuth('loading');
     setSessionError('');
     try {
-      const result = await request<{ authenticated: boolean }>('/auth/session');
+      const result = await request<SessionResponse>('/auth/session');
+      setIdentity(result.authenticated ? result : null);
       setAuth(result.authenticated ? 'authenticated' : 'anonymous');
     } catch (error) {
       setSessionError(errorMessage(error));
@@ -72,7 +75,8 @@ export default function App() {
   useEffect(() => {
     void checkSession();
     const expired = () => {
-      setSessionError('登录已过期，请重新输入访问密码。');
+      setSessionError('登录已失效，请重新输入密码或分享 Key。');
+      setIdentity(null);
       setAuth('anonymous');
     };
     window.addEventListener('studio:session-expired', expired);
@@ -84,28 +88,30 @@ export default function App() {
     initialError={sessionError}
     unavailable={auth === 'unavailable'}
     onRetry={checkSession}
-    onSuccess={() => { setSessionError(''); setAuth('authenticated'); }}
+    onSuccess={result => { setIdentity(result); setSessionError(''); setAuth('authenticated'); }}
   />;
-  return <Workbench onLogout={() => setAuth('anonymous')} />;
+  return <Workbench identity={identity!} onLogout={() => { setIdentity(null); setAuth('anonymous'); }} />;
 }
 
 function Login({ initialError, unavailable, onRetry, onSuccess }: {
-  initialError: string; unavailable: boolean; onRetry: () => Promise<void>; onSuccess: () => void;
+  initialError: string; unavailable: boolean; onRetry: () => Promise<void>; onSuccess: (identity: SessionIdentity) => void;
 }) {
-  const [password, setPassword] = useState('');
+  const [credential, setCredential] = useState('');
+  const [loginKind, setLoginKind] = useState<'key' | 'password'>('key');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
   useEffect(() => setError(initialError), [initialError]);
 
   async function login(event: FormEvent) {
     event.preventDefault();
-    if (!password || busy) return;
+    if (!credential || busy) return;
     setBusy(true);
     setError('');
     try {
-      await request('/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
-      setPassword('');
-      onSuccess();
+      const result = await request<SessionResponse>('/auth/login', { method: 'POST', body: JSON.stringify({ [loginKind]: credential }) });
+      if (!result.authenticated) throw new Error('登录未成功，请重新输入。');
+      setCredential('');
+      onSuccess(result);
     } catch (issue) { setError(errorMessage(issue)); }
     finally { setBusy(false); }
   }
@@ -127,15 +133,20 @@ function Login({ initialError, unavailable, onRetry, onSuccess }: {
       <section className="login-card">
         <span className="login-lock"><LockKeyhole size={23} strokeWidth={1.5} /></span>
         <h2>进入工作台</h2>
-        <p className="muted">用访问密码打开你的私人视频空间。</p>
+        <p className="muted">{loginKind === 'key' ? '输入朋友分享给你的 Key，开始创作。' : '使用管理员密码管理工作台和分享 Key。'}</p>
+        <div className="mode-switch" role="group" aria-label="登录方式">
+          <button type="button" className={loginKind === 'key' ? 'selected' : ''} aria-pressed={loginKind === 'key'} disabled={busy} onClick={() => { setLoginKind('key'); setCredential(''); setError(''); }}>分享 Key</button>
+          <button type="button" className={loginKind === 'password' ? 'selected' : ''} aria-pressed={loginKind === 'password'} disabled={busy} onClick={() => { setLoginKind('password'); setCredential(''); setError(''); }}>管理员</button>
+        </div>
         <form onSubmit={login}>
-          <label htmlFor="password">访问密码</label>
-          <input id="password" name="password" type="password" autoComplete="current-password"
-            placeholder="输入访问密码" value={password} onChange={event => setPassword(event.target.value)}
+          <label htmlFor="credential">{loginKind === 'key' ? '分享 Key' : '管理员密码'}</label>
+          <input id="credential" name={loginKind} type="password" autoComplete={loginKind === 'key' ? 'one-time-code' : 'current-password'}
+            placeholder={loginKind === 'key' ? '输入分享 Key' : '输入管理员密码'} value={credential} onChange={event => setCredential(event.target.value)}
+            minLength={loginKind === 'key' ? SHARE_KEY_MIN_LENGTH : undefined} maxLength={loginKind === 'key' ? SHARE_KEY_MAX_LENGTH : 1024}
             disabled={busy || unavailable} autoFocus required />
           {error && <div className="form-error" role="alert"><CircleAlert size={16} /><span>{error}</span></div>}
           {unavailable ? <button type="button" className="primary-button" onClick={() => void onRetry()}><RefreshCw size={17} /> 重新连接</button>
-            : <button className="primary-button" disabled={!password || busy}>
+            : <button className="primary-button" disabled={!credential || busy}>
               {busy ? <LoaderCircle className="spin" size={17} /> : <ArrowRight size={17} />}
               {busy ? '正在进入…' : '进入创作空间'}
             </button>}
@@ -147,8 +158,9 @@ function Login({ initialError, unavailable, onRetry, onSuccess }: {
   </main>;
 }
 
-function Workbench({ onLogout }: { onLogout: () => void }) {
-  const [page, setPage] = useState<'studio' | 'usage'>('studio');
+function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout: () => void }) {
+  const isAdmin = identity.role === 'admin';
+  const [page, setPage] = useState<'studio' | 'works' | 'usage' | 'sharing'>('studio');
   const [status, setStatus] = useState<StudioStatus | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -159,6 +171,7 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
   const [mode, setMode] = useState<GenerationMode>('text');
   const [prompt, setPrompt] = useState('');
   const [presetId, setPresetId] = useState('preview');
+  const [duration, setDuration] = useState(String(DEFAULT_DURATION_SECONDS));
   const [seed, setSeed] = useState('');
   const [materials, setMaterials] = useState<MaterialSelection>(emptyMaterials);
   const [uploading, setUploading] = useState(false);
@@ -167,6 +180,7 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
   const [formError, setFormError] = useState('');
   const [filter, setFilter] = useState<'all' | 'active' | 'succeeded'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [currentJobId, setCurrentJobId] = useState<string | null>(null);
   const [deleteJob, setDeleteJob] = useState<Job | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -262,6 +276,12 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
     if (!prompt.trim()) { setFormError('先描述一下想生成的画面。'); promptInput.current?.focus(); return; }
     const missingMaterial = materialError(mode, materials);
     if (missingMaterial) { setFormError(missingMaterial); return; }
+    const durationNumber = Number(duration);
+    if (!duration.trim() || !Number.isInteger(durationNumber) || durationNumber < MIN_DURATION_SECONDS || durationNumber > MAX_DURATION_SECONDS) {
+      setFormError(`视频时长应为 ${MIN_DURATION_SECONDS} 至 ${MAX_DURATION_SECONDS} 秒之间的整数。`);
+      document.getElementById('duration')?.focus();
+      return;
+    }
     const seedNumber = seed.trim() === '' ? null : Number(seed);
     if (seedNumber !== null && (!Number.isSafeInteger(seedNumber) || seedNumber < 0 || seedNumber > 2147483647)) {
       setFormError('随机种子应为 0 至 2147483647 之间的整数。');
@@ -270,14 +290,16 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
     setSubmitting(true);
     try {
       const job = await request<Job>('/jobs', { method: 'POST', body: JSON.stringify({
-        prompt: prompt.trim(), preset_id: presetId, seed: seedNumber, mode,
+        prompt: prompt.trim(), preset_id: presetId, duration_seconds: durationNumber, seed: seedNumber, mode,
         ...materialPayload(mode, materials),
       }) });
       dataRevision.current += 1;
       setJobs(previous => [job, ...previous.filter(item => item.id !== job.id)].slice(0, 30));
       jobsRef.current = [job, ...jobsRef.current.filter(item => item.id !== job.id)].slice(0, 30);
+      setCurrentJobId(job.id);
+      window.requestAnimationFrame(() => document.getElementById('current-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
       setFilter('all');
-      setToast('任务已加入队列，可以留在这里查看进度。');
+      setToast('任务已加入队列，右侧会显示进度和生成结果。');
       void refresh();
     } catch (error) { setFormError(errorMessage(error)); }
     finally { setSubmitting(false); }
@@ -316,6 +338,7 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
         useVideoAudio: false,
       }));
       if (selectedId === deleteJob.id) setSelectedId(null);
+      if (currentJobId === deleteJob.id) setCurrentJobId(null);
       setDeleteJob(null);
       setToast(affectsDraft ? '相关素材已从草稿移除，请重新上传。' : '作品已删除，已记录的用量会继续保留。');
       void refresh();
@@ -328,14 +351,17 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
     setPrompt(job.prompt);
     setPresetId(presets.some(preset => preset.id === job.preset_id) ? job.preset_id : presets[0]?.id || 'preview');
     setSeed(String(job.seed));
+    setDuration(String(Math.floor(job.num_frames / job.fps)));
     setMode(jobMode(job));
     setMaterials(materialsFromJob(job));
     setConfirmExample(false);
     setPage('studio');
     setSelectedId(null);
     setFormError('');
-    promptInput.current?.focus();
-    document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.requestAnimationFrame(() => {
+      promptInput.current?.focus();
+      document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     setToast('已填入这条作品的参数，修改后可再次生成。');
   }
 
@@ -350,7 +376,11 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
   const completedCount = jobs.filter(job => job.status === 'succeeded').length;
   const filteredJobs = jobs.filter(job => filter === 'all' || (filter === 'active' ? activeStatuses.includes(job.status) : job.status === 'succeeded'));
   const selected = jobs.find(job => job.id === selectedId);
+  const currentJob = jobs.find(job => job.id === currentJobId);
+  const worksTitle = isAdmin ? '全部作品' : '我的作品';
   const currentPreset = presets.find(preset => preset.id === presetId);
+  const durationNumber = Number(duration);
+  const validDuration = duration.trim() !== '' && Number.isInteger(durationNumber) && durationNumber >= MIN_DURATION_SECONDS && durationNumber <= MAX_DURATION_SECONDS;
   const ready = status?.configured === true && presets.length > 0;
 
   return <div className="studio-shell">
@@ -358,9 +388,12 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
       <Brand />
       <nav className="workspace-navigation" aria-label="工作台导航">
         <button type="button" className={page === 'studio' ? 'active' : ''} aria-pressed={page === 'studio'} aria-controls="studio-panel" onClick={() => setPage('studio')}><LayoutDashboard size={16} /> 工作台</button>
-        <button type="button" className={page === 'usage' ? 'active' : ''} aria-pressed={page === 'usage'} aria-controls="usage-panel" onClick={() => setPage('usage')}><WalletCards size={16} /> 余额与用量</button>
+        <button type="button" className={page === 'works' ? 'active' : ''} aria-pressed={page === 'works'} aria-controls="works-panel" onClick={() => setPage('works')}><Film size={16} /> {worksTitle}</button>
+        {isAdmin && <button type="button" className={page === 'usage' ? 'active' : ''} aria-pressed={page === 'usage'} aria-controls="usage-panel" onClick={() => setPage('usage')}><WalletCards size={16} /> 余额与用量</button>}
+        {isAdmin && <button type="button" className={page === 'sharing' ? 'active' : ''} aria-pressed={page === 'sharing'} aria-controls="sharing-panel" onClick={() => setPage('sharing')}><KeyRound size={16} /> 分享管理</button>}
       </nav>
       <div className="topbar-right">
+        <span className="identity-label" title={identity.name}>{identity.name}</span>
         <span className={`connection-pill ${status?.configured ? 'connected' : ''}`} title={status?.message || '正在读取连接状态'}>
           <span className="status-dot" />{status?.configured ? '推理已配置' : loading ? '正在连接' : '等待配置'}
         </span>
@@ -385,10 +418,15 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
       <div className="workspace-layout">
         <aside className="composer-panel" id="composer">
           <div className="section-heading"><h2><WandSparkles size={18} /> 新建视频</h2><span className="section-overline">CREATE</span></div>
-          <form onSubmit={submit}>
+          <form onSubmit={submit} noValidate>
             <div className="mode-grid" role="group" aria-label="生成方式">{modes.map(item => <button key={item.id} type="button" className={mode === item.id ? 'selected' : ''} onClick={() => { setMode(item.id); if (!isReferenceMode(item.id)) setMaterials(current => ({ ...current, useVideoAudio: false })); setFormError(''); setConfirmExample(false); }} aria-pressed={mode === item.id} disabled={uploading || submitting}><ModeIcon mode={item.id} />{item.label}</button>)}</div>
             <p className="mode-description">{modeInfo(mode).description}</p>
             <ReferenceInputs mode={mode} value={materials} onChange={setMaterials} onBusyChange={setUploading} onInsertTag={insertReferenceTag} disabled={submitting} />
+            {mode === 'image' && materials.input && <div className="prompt-actions"><button type="button" className="text-button" disabled={uploading || submitting} onClick={() => {
+              setMaterials({ ...materials, images: [materials.input!], video: null, useVideoAudio: false });
+              setMode('reference'); setFormError(''); setConfirmExample(false);
+              window.requestAnimationFrame(() => promptInput.current?.focus());
+            }}><Layers3 size={13} />用这张图作参考 · 不固定首帧<ArrowRight size={13} /></button></div>}
 
             <div className="form-field prompt-field">
               <div className="field-label"><label htmlFor="prompt">{mode === 'text' ? '描述你想看到的画面' : '描述动作、镜头与声音'}</label><span>{prompt.length}<span className="muted-divider"> / </span>2000</span></div>
@@ -405,11 +443,18 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
                 {presets.length ? presets.map(preset => <label key={preset.id} className={`preset-option ${presetId === preset.id ? 'selected' : ''}`}>
                   <input type="radio" name="preset" value={preset.id} checked={presetId === preset.id} onChange={() => setPresetId(preset.id)} disabled={submitting} />
                   <span className="preset-title">{preset.label}<span className="radio-dot">{presetId === preset.id && <Check size={10} strokeWidth={3} />}</span></span>
-                  <span className="preset-spec">{preset.width} × {preset.height}<span>约 {clipDuration(preset)}</span></span>
+                  <span className="preset-spec">{preset.width} × {preset.height}</span>
                 </label>) : <div className="preset-placeholder">{loading ? '正在载入生成规格…' : '连接恢复后可选择规格'}</div>}
               </div>
               {currentPreset?.description && <p className="preset-description">{currentPreset.description}</p>}
             </fieldset>
+
+            <div className="form-field duration-field">
+              <div className="field-label"><label htmlFor="duration">视频时长</label><span>秒</span></div>
+              <input id="duration" type="number" inputMode="numeric" min={MIN_DURATION_SECONDS} max={MAX_DURATION_SECONDS} step="1" value={duration} onChange={event => setDuration(event.target.value)} disabled={submitting} required aria-describedby="duration-hint" />
+              <p id="duration-hint" className="preset-description">填写 {MIN_DURATION_SECONDS}–{MAX_DURATION_SECONDS} 秒的整数。{validDuration && <>预计成片约 {clipDuration({ num_frames: framesForDuration(durationNumber), fps: VIDEO_FPS })}，时长越长，生成时间和费用越高。</>}</p>
+            </div>
+
 
             <details className="advanced-options"><summary><span><Settings2 size={15} /> 更多设置</span><ChevronDown size={15} /></summary>
               <div className="advanced-content"><label htmlFor="seed">随机种子 <span>可选</span></label><input id="seed" type="number" inputMode="numeric" min="0" max="2147483647" step="1" value={seed} onChange={event => setSeed(event.target.value)} placeholder="留空，每次随机" disabled={submitting} /><p>固定种子，方便对比不同描述带来的变化。</p></div>
@@ -424,8 +469,27 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
           </form>
         </aside>
 
+        <section className="result-panel" id="current-result" aria-label="本次生成预览">
+          {currentJob ? <>
+            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} title="本次生成" />}
+            <div className="result-footer"><p>任务和视频会保存在“{worksTitle}”，离开工作台后仍可查看。</p><button type="button" className="text-button" onClick={() => setPage('works')}>查看{worksTitle}<ArrowRight size={14} /></button>
+              {currentJob.status === 'queued' && <button type="button" className="secondary-button" disabled={busyId === currentJob.id} onClick={() => void cancel(currentJob)}>{busyId === currentJob.id ? <LoaderCircle className="spin" size={14} /> : <X size={14} />}取消排队</button>}
+            </div>
+          </> : <>
+            <div className="result-intro"><div><h2>本次生成</h2><Clapperboard size={23} strokeWidth={1.4} /></div><p>提交后，这里会显示任务状态和完成的视频。生成成功后可直接播放、下载。</p></div>
+            <div className="creation-guide"><h3><ModeIcon mode={mode} />{modeInfo(mode).label} · 描述参考</h3><p>{modeInfo(mode).description}</p><blockquote>{modeInfo(mode).example}</blockquote>
+              <dl className="prompt-guide-points"><div><dt>画面</dt><dd>写清主体、场景和光线。</dd></div><div><dt>动作</dt><dd>描述接下来发生的变化。</dd></div><div><dt>镜头</dt><dd>说明推进、跟随或固定镜头。</dd></div><div><dt>声音</dt><dd>补充环境声、音乐或人物声音。</dd></div></dl>
+            </div>
+            <div className="result-footer"><p>历史作品和进行中的任务都在“{worksTitle}”。</p><button type="button" className="text-button" onClick={() => setPage('works')}>查看{worksTitle}<ArrowRight size={14} /></button></div>
+          </>}
+        </section>
+      </div>
+      </div>
+
+      <div id="works-panel" className="works-page" hidden={page !== 'works'}>
         <section className="gallery-panel" aria-label="视频作品与生成任务">
-          <div className="gallery-heading"><div><h2>我的作品<span className="count-label">{jobs.length}</span></h2><p>保存每一次灵感成形的瞬间。</p></div><button type="button" className="icon-button refresh-button" aria-label="刷新作品" title="刷新作品" onClick={() => void refresh(true)} disabled={refreshing}><RefreshCw size={17} className={refreshing ? 'spin' : ''} /></button></div>
+          <div className="gallery-heading"><div><h1>{worksTitle}<span className="count-label">{jobs.length}</span></h1><p>{isAdmin ? '查看你的作品和朋友通过分享 Key 创建的作品。' : '保存每一次灵感成形的瞬间。'}</p></div><button type="button" className="icon-button refresh-button" aria-label="刷新作品" title="刷新作品" onClick={() => void refresh(true)} disabled={refreshing}><RefreshCw size={17} className={refreshing ? 'spin' : ''} /></button></div>
+          {loadError && <div className="notice-banner error-banner" role="alert"><CircleAlert size={18} /><span>{loadError}</span><button className="text-button" onClick={() => void refresh(true)} disabled={refreshing}>重新连接<RefreshCw size={14} className={refreshing ? 'spin' : ''} /></button></div>}
           <div className="gallery-toolbar"><div className="filter-tabs" role="group" aria-label="筛选作品">
             <button className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>全部</button>
             <button className={filter === 'active' ? 'active' : ''} aria-pressed={filter === 'active'} onClick={() => setFilter('active')}>进行中{activeCount > 0 && <span>{activeCount}</span>}</button>
@@ -433,25 +497,25 @@ function Workbench({ onLogout }: { onLogout: () => void }) {
           </div><span className="gallery-sort">最近 30 条</span></div>
 
           {loading ? <div className="gallery-empty"><LoaderCircle size={27} className="spin" /><h3>正在载入作品</h3><p>稍等片刻，工作台马上就绪。</p></div>
-            : filteredJobs.length === 0 ? <EmptyGallery filter={filter} hasJobs={jobs.length > 0} onCreate={() => { setFilter('all'); promptInput.current?.focus(); document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} />
+            : filteredJobs.length === 0 ? <EmptyGallery filter={filter} hasJobs={jobs.length > 0} onCreate={() => { setPage('studio'); setFilter('all'); window.requestAnimationFrame(() => { promptInput.current?.focus(); document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }} />
             : <div className="works-grid">{filteredJobs.map(job => <JobCard key={job.id} job={job} now={now} busy={busyId === job.id}
               onOpen={() => setSelectedId(job.id)} onCancel={() => void cancel(job)} onReuse={() => reuse(job)} onDelete={() => setDeleteJob(job)} />)}</div>}
 
           {activeCount > 0 && <div className="queue-note"><Clock3 size={14} /><span>任务状态自动更新。等待模型启动和生成期间，无需一直停留在此页面。</span></div>}
-          {!loading && jobs.length > 0 && <div className="gallery-footnote"><span>作品仅自己可见</span>{status && status.output_bytes > 0 && <span>已保存 {fileSize(status.output_bytes)}</span>}</div>}
+          {!loading && jobs.length > 0 && <div className="gallery-footnote"><span>{isAdmin ? '管理员可管理全部作品' : '作品仅你和管理员可见'}</span>{status && status.output_bytes > 0 && <span>已保存 {fileSize(status.output_bytes)}</span>}</div>}
         </section>
       </div>
 
-      </div>
-      <div id="usage-panel" hidden={page !== 'usage'}>
+      {isAdmin && <div id="usage-panel" hidden={page !== 'usage'}>
         <UsagePage active={page === 'usage'} provider={status?.provider} activityKey={jobs.map(job => `${job.id}:${job.status}:${job.completed_at || ''}`).join('|')} />
-      </div>
+      </div>}
+      {isAdmin && page === 'sharing' && <div id="sharing-panel"><ShareKeysPage /></div>}
 
       <footer className="studio-footer"><span><Aperture size={13} /> 映作 · 每一帧，都由你开始</span><span>PRIVATE VIDEO STUDIO</span></footer>
     </main>
 
     {toast && <div className="toast" role="status"><Info size={17} /><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
-    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} /></Modal>}
+    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} title="作品详情" /></Modal>}
     {deleteJob && <Modal label="删除作品" onClose={() => { if (!busyId) setDeleteJob(null); }}>
       <div className="delete-dialog"><span className="delete-icon"><Trash2 size={23} /></span><h2>删除这条{deleteJob.status === 'succeeded' ? '作品' : '记录'}？</h2><p>对应的视频文件与作品记录会移除，已记录的用量会保留。删除后无法恢复，请先下载想保留的作品。</p><div className="dialog-actions"><button className="secondary-button" onClick={() => setDeleteJob(null)} disabled={busyId === deleteJob.id}>保留</button><button className="danger-button" onClick={() => void remove()} disabled={busyId === deleteJob.id}>{busyId === deleteJob.id ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}确认删除</button></div></div>
     </Modal>}
@@ -463,7 +527,7 @@ function EmptyGallery({ filter, hasJobs, onCreate }: { filter: string; hasJobs: 
     <div className="empty-frames" aria-hidden="true"><div className="empty-frame back-frame" /><div className="empty-frame front-frame"><Clapperboard size={32} strokeWidth={1.1} /></div><span className="empty-star"><Plus size={16} strokeWidth={1.3} /></span></div>
     <span className="empty-eyebrow">A NEW STORY STARTS HERE</span>
     <h3>{hasJobs ? filter === 'active' ? '所有任务都已处理' : '还没有完成的作品' : '第一段故事，等你开场'}</h3>
-    <p>{hasJobs ? filter === 'active' ? '可以开始新的创作，或在「全部」里查看历史记录。' : '完成的视频会出现在这里，随时播放与下载。' : <>在左侧写下描述，或选择一张图片。<br />生成的视频会安静地收藏在这里。</>}</p>
+    <p>{hasJobs ? filter === 'active' ? '可以开始新的创作，或在「全部」里查看历史记录。' : '完成的视频会出现在这里，随时播放与下载。' : <>点击“开始创作”，描述画面或准备素材。<br />生成的视频会保存在这里，随时播放与下载。</>}</p>
     <button className="empty-create" onClick={onCreate}><Plus size={16} /> 开始创作 <ArrowRight size={14} /></button>
   </div>;
 }
@@ -497,7 +561,7 @@ function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onDelete }: {
       </div>}
       <span className="preview-mode"><ModeIcon mode={mode} size={11} />{modeInfo(mode).label}</span>
     </button>
-    <div className="work-body"><div className="work-status-row"><StatusBadge status={job.status} /><time dateTime={job.created_at}>{formatDate(job.created_at)}</time></div><button className="work-prompt" onClick={onOpen}>{job.prompt}</button><div className="work-meta"><span>{job.width} × {job.height}</span><span>{clipDuration(job)}</span>{job.metrics?.output_bytes ? <span>{fileSize(job.metrics.output_bytes)}</span> : null}</div><div className="work-reference-summary"><span>{job.model || modelForMode(mode)}</span>{imageCount > 0 && <span>{imageCount} 张图片</span>}{videoCount > 0 && <span>{videoCount} 段参考视频</span>}{job.reference_video_use_audio && <span>含声音参考</span>}</div></div>
+    <div className="work-body"><div className="work-status-row"><StatusBadge status={job.status} /><time dateTime={job.created_at}>{formatDate(job.created_at)}</time></div><button className="work-prompt" onClick={onOpen}>{job.prompt}</button><div className="work-meta"><span>{job.width} × {job.height}</span><span>{clipDuration(job)}</span>{job.metrics?.output_bytes ? <span>{fileSize(job.metrics.output_bytes)}</span> : null}</div><div className="work-reference-summary"><span className="work-owner" title={job.owner_name}>{job.owner_name}</span><span>{job.model || modelForMode(mode)}</span>{imageCount > 0 && <span>{imageCount} 张图片</span>}{videoCount > 0 && <span>{videoCount} 段参考视频</span>}{job.reference_video_use_audio && <span>含声音参考</span>}</div></div>
     <div className="work-actions"><button className="text-button" onClick={onReuse} title="填入原有参数，不会立即生成"><Copy size={13} /> 沿用参数</button><div>
       {job.download_url && <a className="icon-button" href={job.download_url} title="下载视频" aria-label="下载视频"><ArrowDownToLine size={16} /></a>}
       {job.status === 'queued' ? <button className="icon-button" onClick={onCancel} disabled={busy} title="取消排队" aria-label="取消排队">{busy ? <LoaderCircle className="spin" size={16} /> : <X size={16} />}</button>
@@ -536,9 +600,9 @@ function Modal({ label, children, onClose, wide = false }: { label: string; chil
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><div ref={dialog} className={`modal-dialog ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={label}><button className="modal-close icon-button" onClick={onClose} aria-label="关闭弹窗"><X size={19} /></button>{children}</div></div>;
 }
 
-function JobDetail({ job, now, onReuse }: { job: Job; now: number; onReuse: () => void }) {
+function JobDetail({ job, now, onReuse, title }: { job: Job; now: number; onReuse: () => void; title: string }) {
   return <div className="job-detail">
-    <div className="detail-heading"><span className="eyebrow">YOUR CREATION</span><h2>作品详情</h2></div>
+    <div className="detail-heading"><span className="eyebrow">YOUR CREATION</span><h2>{title}</h2></div>
     {job.status === 'succeeded' && job.video_url ? <video className="detail-video" src={job.video_url} controls playsInline preload="metadata" />
       : <div className={`detail-placeholder ${job.status === 'failed' ? 'detail-error' : ''}`}>
         {activeStatuses.includes(job.status) ? <Aperture size={38} className={job.status !== 'queued' ? 'spin-slow' : ''} strokeWidth={1} /> : <Film size={38} strokeWidth={1} />}

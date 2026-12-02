@@ -31,7 +31,16 @@ DIFFUSION_MODELS = {
     "fast": ("FastVideo/FastVideo-FastH3-Comfy", "diffusion_models/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors"),
     "reference": ("Comfy-Org/MiniMax-H3", "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"),
 }
-PRESETS = {(768, 512, 124, 24), (960, 544, 124, 24), (1344, 768, 124, 24)}
+MIN_DURATION_SECONDS = 5
+MAX_DURATION_SECONDS = 15
+VIDEO_FPS = 24
+FRAME_INTERVAL = 17
+FRAME_OFFSET = 5
+PRESETS = {
+    (width, height, seconds * VIDEO_FPS + (FRAME_OFFSET - seconds * VIDEO_FPS) % FRAME_INTERVAL, VIDEO_FPS)
+    for width, height in ((768, 512), (960, 544), (1344, 768))
+    for seconds in range(MIN_DURATION_SECONDS, MAX_DURATION_SECONDS + 1)
+}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 MAX_VIDEO_BYTES = 20 * 1024 * 1024
@@ -74,7 +83,7 @@ def validate_payload(payload: Any, profile: str = "base") -> dict[str, Any]:
         if type(payload[name]) is not int:
             raise ValueError(f"{name} 必须是整数")
     if tuple(payload[k] for k in ("width", "height", "num_frames", "fps")) not in PRESETS:
-        raise ValueError("只支持已公布的 124 帧、24fps 预设")
+        raise ValueError("只支持已公布分辨率、5–15 秒整数时长对齐后的帧数及 24fps")
     if not 0 <= payload["seed"] <= 2147483647:
         raise ValueError("种子超出允许范围")
     mode = payload_mode(payload)

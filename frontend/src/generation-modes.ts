@@ -1,10 +1,21 @@
 import type { GenerationMode, Job, MaterialSelection, Upload } from './types';
 
+export const MIN_DURATION_SECONDS = 5;
+export const MAX_DURATION_SECONDS = 15;
+export const DEFAULT_DURATION_SECONDS = 5;
+export const VIDEO_FPS = 24;
+const FRAME_INTERVAL = 17;
+const FRAME_OFFSET = 5;
+
+export function framesForDuration(seconds: number): number {
+  return Math.ceil((seconds * VIDEO_FPS - FRAME_OFFSET) / FRAME_INTERVAL) * FRAME_INTERVAL + FRAME_OFFSET;
+}
+
 export const modes: { id: GenerationMode; label: string; description: string; example: string }[] = [
   { id: 'text', label: '文生视频', description: '从文字开始，描述画面、动作、镜头和声音。', example: '雨后的江南街巷，灯笼始终亮着暖光。镜头平稳向石桥推进，两侧门柱逐渐移出画面，湿润石板映出灯光。伴随轻柔雨声与远处的流水声。' },
-  { id: 'image', label: '图生视频', description: '上传一张起始画面，说明接下来发生什么。', example: '从这张画面开始，镜头缓缓向前推进，近处物体向画面两侧移动，远处景物逐渐变大。保持照明稳定，主体自然运动，伴随轻柔环境声。' },
+  { id: 'image', label: '首帧图生', description: '把图片作为视频第一帧，延续画面的动作。希望开场重新构图时，请选“图片参考”。', example: '从这张画面开始，镜头缓缓向前推进，近处物体向画面两侧移动，远处景物逐渐变大。保持照明稳定，主体自然运动，伴随轻柔环境声。' },
   { id: 'keyframes', label: '首尾帧', description: '分别给出起始和结束画面，描述中间的自然过渡。', example: '从起始画面自然过渡到结束画面。主体连贯地向前移动，镜头平稳跟随，动作速度均匀，照明保持稳定，配合场景中的自然环境声。' },
-  { id: 'reference', label: '多图参考', description: '用 1–4 张图约定人物、场景或物品，可再加入一段参考视频。', example: '以 <Picture 1> 为主要人物和视觉参考。人物缓缓转头看向镜头，露出自然微笑，保持外貌和服装特征。镜头轻轻推进，背景有轻柔环境声。' },
+  { id: 'reference', label: '图片参考', description: '用 1–4 张图参考人物、场景或物品，开场画面由模型生成，参考图不固定为第一帧。可再加入参考视频。', example: '参考 <Picture 1> 中人物的外貌和服装。开场时人物已在街道上行走，随后转头看向镜头，露出自然微笑。镜头平稳跟随，伴随脚步声和轻柔环境声。' },
   { id: 'motion', label: '动作迁移', description: '图 1 提供人物外貌，视频 1 提供动作；其它图片可补充细节。', example: '让 <Picture 1> 中的人物复现 <Video 1> 中人物的动作与节奏，保持图 1 的外貌和服装特征，身体动作连贯自然。使用平稳镜头，生成与动作相符的环境声。' },
   { id: 'edit', label: '视频人物替换', description: '图 1 提供替换人物，视频 1 提供动作和场景。尽量保留场景，但不能保证逐帧不变。', example: '将 <Video 1> 中的主要人物替换为 <Picture 1> 中的人物，保留图 1 的外貌与服装，跟随视频 1 的动作和镜头，尽量保持原有背景、照明与构图。声音按照场景重新生成。' },
 ];

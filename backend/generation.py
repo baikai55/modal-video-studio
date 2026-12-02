@@ -9,6 +9,17 @@ REFERENCE_MODES = {"reference", "motion", "edit"}
 MODES = {"text", "image", "keyframes", *REFERENCE_MODES}
 MAX_REFERENCE_IMAGES = 4
 UPLOAD_ID = re.compile(r"^[a-f0-9]{32}$")
+MIN_DURATION_SECONDS = 5
+MAX_DURATION_SECONDS = 15
+DEFAULT_DURATION_SECONDS = 5
+VIDEO_FPS = 24
+FRAME_INTERVAL = 17
+FRAME_OFFSET = 5
+
+
+def frames_for_duration(seconds: int) -> int:
+    requested = seconds * VIDEO_FPS
+    return requested + (FRAME_OFFSET - requested) % FRAME_INTERVAL
 
 
 def model_for_mode(mode: str) -> str:

@@ -130,7 +130,7 @@ PRESETS = [
         "height": 512,
         "num_frames": 124,
         "fps": 24,
-        "description": "约 5.2 秒，适合先试画面和提示词。",
+        "description": "适合先试画面和提示词。",
     },
     {
         "id": "standard",
@@ -139,7 +139,7 @@ PRESETS = [
         "height": 544,
         "num_frames": 124,
         "fps": 24,
-        "description": "约 5.2 秒，更多画面细节，显存和等待时间更高。",
+        "description": "更多画面细节，显存和等待时间更高。",
     },
     {
         "id": "hd",
@@ -148,6 +148,6 @@ PRESETS = [
         "height": 768,
         "num_frames": 124,
         "fps": 24,
-        "description": "约 5.2 秒，更高分辨率，等待时间可能更长。",
+        "description": "更高分辨率，等待时间可能更长。",
     },
 ]

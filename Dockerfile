@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && useradd --uid 10001 --gid 10001 --no-create-home studio \
     && mkdir /app/data && chown studio:studio /app/data
 COPY backend/ ./backend/
+COPY gpu/__init__.py gpu/options.py ./gpu/
 COPY --from=frontend /build/dist ./static/
 USER 10001:10001
 EXPOSE 8000

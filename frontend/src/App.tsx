@@ -9,6 +9,7 @@ import {
   type FormEvent, type ReactNode,
 } from 'react';
 import { errorMessage, request } from './api';
+import type { WorkflowOption } from './types';
 import UsagePage from './UsagePage';
 import ShareKeysPage from './ShareKeysPage';
 import ReferenceInputs, { JobMaterials, MediaPreview } from './ReferenceInputs';
@@ -18,12 +19,28 @@ import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type J
 const activeStatuses: JobStatus[] = ['queued', 'starting', 'running', 'recovering'];
 const WORKS_PAGE_SIZE = 30;
 const MAX_JOBS_PER_REQUEST = 100;
+const WORKFLOW_NOTES: Record<string, string> = {
+  original: '质量较高 · 速度慢',
+  'sage-int8': '质量较高 · 速度中等',
+  'sage-fp8': '质量较高 · 速度中等',
+  'turbo-int8': '质量较低 · 速度快',
+  'turbo-fp8': '质量较低 · 速度快',
+};
+const PRESET_TABS = [
+  { id: 'landscape', label: '横屏' },
+  { id: 'portrait', label: '竖屏' },
+  { id: 'square', label: '方形' },
+] as const;
 const statusLabels: Record<JobStatus, string> = {
   queued: '排队中', starting: '任务启动中', running: '处理中', recovering: '取回成片中',
   succeeded: '已完成', failed: '任务失败', cancelled: '已取消',
 };
 
 interface JobsPage { jobs: Job[]; next_cursor: string | null; }
+
+function presetOrientation(preset: Preset) {
+  return preset.width === preset.height ? 'square' : preset.width > preset.height ? 'landscape' : 'portrait';
+}
 
 async function loadVisibleJobs(count: number): Promise<JobsPage> {
   const jobs: Job[] = [];
@@ -183,6 +200,10 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const [page, setPage] = useState<'studio' | 'works' | 'usage' | 'sharing'>('studio');
   const [status, setStatus] = useState<StudioStatus | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
+  const [gpus, setGpus] = useState<string[]>([]);
+  const [gpu, setGpu] = useState('');
+  const [workflow, setWorkflow] = useState('original');
   const [jobs, setJobs] = useState<Job[]>([]);
   const visibleJobLimit = useRef(WORKS_PAGE_SIZE);
   const [hasMoreJobs, setHasMoreJobs] = useState(false);
@@ -223,7 +244,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     const revision = dataRevision.current;
     const results = await Promise.allSettled([
       request<StudioStatus>('/status'),
-      request<{ presets: Preset[]; model: string }>('/presets'),
+      request<{ presets: Preset[]; workflows: WorkflowOption[]; gpus: string[]; default_gpu: string }>('/presets'),
       loadVisibleJobs(visibleJobLimit.current),
     ]);
     if (mounted.current && revision === dataRevision.current) {
@@ -231,6 +252,9 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       if (statusResult.status === 'fulfilled') setStatus(statusResult.value);
       if (presetsResult.status === 'fulfilled') {
         setPresets(presetsResult.value.presets);
+        setWorkflows(presetsResult.value.workflows);
+        setGpus(presetsResult.value.gpus);
+        setGpu(current => current || presetsResult.value.default_gpu);
         setPresetId(current => presetsResult.value.presets.some(item => item.id === current)
           ? current : presetsResult.value.presets[0]?.id || 'preview');
       }
@@ -315,6 +339,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     try {
       const job = await request<Job>('/jobs', { method: 'POST', body: JSON.stringify({
         prompt: prompt.trim(), preset_id: presetId, duration_seconds: durationNumber, seed: seedNumber, mode,
+        gpu, workflow,
         ...materialPayload(mode, materials),
       }) });
       dataRevision.current += 1;
@@ -377,6 +402,8 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     setSeed(String(job.seed));
     setDuration(String(Math.floor(job.num_frames / job.fps)));
     setMode(jobMode(job));
+    setWorkflow(job.workflow);
+    setGpu(job.gpu);
     setMaterials(materialsFromJob(job));
     setConfirmExample(false);
     setPage('studio');
@@ -386,7 +413,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       promptInput.current?.focus();
       document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    setToast('已填入这条作品的参数，修改后可再次生成。');
+    setToast(gpus.includes(job.gpu) ? '已填入这条作品的参数，修改后可再次生成。' : '已填入作品参数。原显卡现不可用，请确认本次显卡。');
   }
 
   async function logout() {
@@ -404,9 +431,16 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const worksTitle = isAdmin ? '全部作品' : '我的作品';
   const draftIds = new Set([materials.input, materials.end, ...materials.images, materials.video].flatMap(item => item ? [item.id] : []));
   const currentPreset = presets.find(preset => preset.id === presetId);
+  const presetTab = currentPreset ? presetOrientation(currentPreset) : 'landscape';
+  const visiblePresets = presets.filter(preset => presetOrientation(preset) === presetTab);
   const durationNumber = Number(duration);
   const validDuration = duration.trim() !== '' && Number.isInteger(durationNumber) && durationNumber >= MIN_DURATION_SECONDS && durationNumber <= MAX_DURATION_SECONDS;
-  const ready = status?.configured === true && presets.length > 0;
+  const availableWorkflows = workflows.filter(option => option.modes.includes(mode)
+    && (option.id === 'original' || gpu === 'L40S' || gpu === 'H100'));
+  const validWorkflow = availableWorkflows.some(option => option.id === workflow);
+  const selectionError = gpus.length && !gpus.includes(gpu) ? '原显卡当前不可用，请选择本次生成的显卡。'
+    : workflows.length && !validWorkflow ? '已选工作流不支持当前生成方式或显卡，请重新选择工作流。' : '';
+  const ready = status?.configured === true && presets.length > 0 && gpus.includes(gpu) && validWorkflow;
 
   return <div className="studio-shell">
     <header className="topbar">
@@ -463,11 +497,31 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
               {confirmExample && <div className="prompt-example-confirm"><p>用示例替换当前描述？替换后仍可自由编辑。</p><div><button type="button" className="text-button" disabled={submitting} onClick={applyExample}>替换为示例</button><button type="button" className="text-button" onClick={() => setConfirmExample(false)}>保留当前描述</button></div></div>}
             </div>
 
+            <div className="workflow-fields">
+              <label>显卡<select value={gpu} onChange={event => setGpu(event.target.value)} disabled={submitting || !gpus.length}>
+                {gpu && !gpus.includes(gpu) && <option value={gpu} disabled>{gpu}（当前不可用）</option>}
+                {gpus.map(item => <option key={item} value={item}>{item}</option>)}
+              </select></label>
+              <label>工作流<select value={workflow} onChange={event => setWorkflow(event.target.value)} disabled={submitting || !workflows.length}>
+                {!workflows.some(option => option.id === workflow) && <option value={workflow} disabled>请重新选择工作流</option>}
+                {workflows.map(option => <option key={option.id} value={option.id} disabled={!availableWorkflows.some(available => available.id === option.id)}>
+                  {option.label}（{WORKFLOW_NOTES[option.id]}{!option.modes.includes(mode) ? '；需参考模式' : option.id !== 'original' && gpu !== 'L40S' && gpu !== 'H100' ? '；此显卡不可用' : ''}）
+                </option>)}
+              </select></label>
+            </div>
+            {workflows.length > 0 && <p className="workflow-description">已接入 {workflows.length} 种工作流，当前生成方式可用 {availableWorkflows.length} 种。{workflows.some(option => !option.modes.includes(mode)) && 'FP8 和 Turbo 可用于图片参考、动作迁移、视频人物替换。'}</p>}
             <fieldset className="preset-fieldset"><legend>生成规格</legend>
-              <div className="preset-grid">
-                {presets.length ? presets.map(preset => <label key={preset.id} className={`preset-option ${presetId === preset.id ? 'selected' : ''}`}>
+              <div className="preset-tabs" role="tablist" aria-label="画面方向">
+                {PRESET_TABS.map(tab => <button key={tab.id} id={`preset-tab-${tab.id}`} type="button" role="tab" aria-selected={presetTab === tab.id} aria-controls={`preset-panel-${tab.id}`}
+                  disabled={submitting || !presets.some(preset => presetOrientation(preset) === tab.id)} onClick={() => {
+                    const preset = presets.find(item => presetOrientation(item) === tab.id);
+                    if (preset) setPresetId(preset.id);
+                  }}>{tab.label}</button>)}
+              </div>
+              <div className="preset-grid" id={`preset-panel-${presetTab}`} role="tabpanel" aria-labelledby={`preset-tab-${presetTab}`}>
+                {presets.length ? visiblePresets.map(preset => <label key={preset.id} className={`preset-option ${presetId === preset.id ? 'selected' : ''}`}>
                   <input type="radio" name="preset" value={preset.id} checked={presetId === preset.id} onChange={() => setPresetId(preset.id)} disabled={submitting} />
-                  <span className="preset-title">{preset.label}<span className="radio-dot">{presetId === preset.id && <Check size={10} strokeWidth={3} />}</span></span>
+                  <span className="preset-title">{preset.label.replace(/^(横屏|竖屏|方形) · /, '')}<span className="radio-dot">{presetId === preset.id && <Check size={10} strokeWidth={3} />}</span></span>
                   <span className="preset-spec">{preset.width} × {preset.height}</span>
                 </label>) : <div className="preset-placeholder">{loading ? '正在载入生成规格…' : '连接恢复后可选择规格'}</div>}
               </div>
@@ -485,7 +539,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
               <div className="advanced-content"><label htmlFor="seed">随机种子 <span>可选</span></label><input id="seed" type="number" inputMode="numeric" min="0" max="2147483647" step="1" value={seed} onChange={event => setSeed(event.target.value)} placeholder="留空，每次随机" disabled={submitting} /><p>固定种子，方便对比不同描述带来的变化。</p></div>
             </details>
 
-            {formError && <div className="form-error" role="alert"><CircleAlert size={16} /><span>{formError}</span></div>}
+            {(formError || selectionError) && <div className="form-error" role="alert"><CircleAlert size={16} /><span>{formError || selectionError}</span></div>}
             <button type="submit" className="primary-button generate-button" disabled={!ready || !prompt.trim() || submitting || uploading || !!materialError(mode, materials)}>
               {submitting ? <LoaderCircle size={18} className="spin" /> : <Sparkles size={18} />}
               {submitting ? '正在提交…' : '生成视频'}<ArrowUpRight size={17} className="button-tail" />
@@ -594,6 +648,7 @@ function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onDelete }: {
       <span className="preview-mode"><ModeIcon mode={mode} size={11} />{modeInfo(mode).label}</span>
     </button>
     <div className="work-body"><div className="work-status-row"><StatusBadge status={job.status} /><time dateTime={job.created_at}>{formatDate(job.created_at)}</time></div><button className="work-prompt" onClick={onOpen}>{job.prompt}</button><div className="work-meta"><span>{job.width} × {job.height}</span><span>{clipDuration(job)}</span>{job.metrics?.output_bytes ? <span>{fileSize(job.metrics.output_bytes)}</span> : null}</div><div className="work-reference-summary"><span className="work-owner" title={job.owner_name}>{job.owner_name}</span><span>{job.model || modelForMode(mode)}</span>{imageCount > 0 && <span>{imageCount} 张图片</span>}{videoCount > 0 && <span>{videoCount} 段参考视频</span>}{job.reference_video_use_audio && <span>含声音参考</span>}</div></div>
+    <p className="work-workflow">{job.is_benchmark && <strong>测试对照 · </strong>}{job.gpu} · {job.workflow_label}{job.is_benchmark && job.metrics?.generation_seconds !== undefined && <> · {formatDuration(job.metrics.generation_seconds)}</>}</p>
     <div className="work-actions"><button className="text-button" onClick={onReuse} title="填入原有参数，不会立即生成"><Copy size={13} /> 沿用参数</button><div>
       {job.download_url && <a className="icon-button" href={job.download_url} title="下载视频" aria-label="下载视频"><ArrowDownToLine size={16} /></a>}
       {job.status === 'queued' ? <button className="icon-button" onClick={onCancel} disabled={busy} title="取消排队" aria-label="取消排队">{busy ? <LoaderCircle className="spin" size={16} /> : <X size={16} />}</button>
@@ -685,6 +740,7 @@ function JobDetail({ job, now, onReuse, onRecover, busy, title }: { job: Job; no
       </div>}
     <div className="detail-content"><div className="detail-topline"><StatusBadge status={job.status} /><time>{formatDate(job.created_at)}</time></div><label>画面描述</label><p className="detail-prompt">{job.prompt}</p>
       <dl className="detail-properties"><div><dt>生成方式</dt><dd>{modeInfo(jobMode(job)).label}</dd></div><div><dt>分辨率</dt><dd>{job.width} × {job.height}</dd></div><div><dt>时长 / 帧率</dt><dd>{clipDuration(job)} / {job.fps} FPS</dd></div><div><dt>随机种子</dt><dd>{job.seed}</dd></div><div><dt>生成模型</dt><dd>{job.model || modelForMode(jobMode(job))}</dd></div>
+        <div><dt>显卡</dt><dd>{job.gpu}</dd></div><div><dt>工作流</dt><dd>{job.workflow_label}</dd></div>
         {job.reference_video_id && <div><dt>原视频声音</dt><dd>{job.reference_video_use_audio ? '参与参考' : '不参与参考'}</dd></div>}
         {job.metrics?.generation_seconds !== undefined && <div><dt>生成耗时</dt><dd>{formatDuration(job.metrics.generation_seconds)}</dd></div>}
         {job.metrics?.output_bytes !== undefined && <div><dt>文件大小</dt><dd>{fileSize(job.metrics.output_bytes)}</dd></div>}

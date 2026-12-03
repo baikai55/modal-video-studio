@@ -20,7 +20,8 @@ from pathlib import Path
 
 import modal
 
-from gpu.models import check_model_cache, prepare_model_cache
+from gpu.models import accelerated_weights, check_model_cache, prepare_model_cache
+from gpu.options import ORIGINAL
 from gpu.resources import ContainerResourceSampler, WorkerResources, WorkerRuntime
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
 
@@ -55,7 +56,7 @@ cpu_image = (
     .add_local_dir(Path(__file__).parent, "/root/gpu", ignore=["__pycache__", "*.pyc"])
 )
 
-gpu_image = (
+base_gpu_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0", "build-essential")
     .run_commands(
@@ -66,16 +67,22 @@ gpu_image = (
     )
     .pip_install("torch==2.14.0", "torchvision==0.29.0", index_url="https://download.pytorch.org/whl/cu130")
     .run_commands(f"python -m pip install -r {COMFY}/requirements.txt")
-    .env({**RUNTIME_ENV, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DO_NOT_TRACK": "1", "PYTHONUNBUFFERED": "1"})
+)
+sage_image_id = os.environ.get("MODAL_SAGE_IMAGE_ID", "")
+gpu_image = (
+    (modal.Image.from_id(sage_image_id) if sage_image_id else base_gpu_image)
+    .env({**RUNTIME_ENV, "MODAL_SAGE_IMAGE_ID": sage_image_id, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DO_NOT_TRACK": "1", "PYTHONUNBUFFERED": "1"})
     .add_local_dir(Path(__file__).parent, "/root/gpu", ignore=["__pycache__", "*.pyc"])
 )
 
 
 @app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
-def prepare_models(include_fast: bool = False, refresh: bool = False, include_reference: bool = False) -> dict:
+def prepare_models(include_fast: bool = False, refresh: bool = False, include_reference: bool = False, include_accelerated: bool = False) -> dict:
     """First/explicit download on CPU. Returns revisions and sizes, never a token."""
     weights.reload()
     manifest = prepare_model_cache(Path(WEIGHTS), include_fast=include_fast, refresh=refresh, include_reference=include_reference)
+    if include_accelerated:
+        accelerated_weights(Path(WEIGHTS), prepare=True)
     weights.commit()
     return {"ready": True, "files": list(manifest["files"].values())}
 
@@ -99,12 +106,12 @@ def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
         return json.loads(response.read() or b"{}")
 
 
-def _resource_configuration() -> dict:
-    return {"configured_gpu_type": RESOURCES.gpu,
+def _resource_configuration(gpu: str, flags: tuple[str, ...]) -> dict:
+    return {"configured_gpu_type": gpu,
             "configured_cpu_physical_cores": RESOURCES.cpu_cores,
             "configured_memory_mib": RESOURCES.memory_mib,
             "configured_runtime": RUNTIME.name,
-            "comfy_runtime_flags": list(RUNTIME.comfy_flags)}
+            "comfy_runtime_flags": list(flags)}
 
 
 @app.cls(
@@ -125,20 +132,24 @@ class VideoWorker:
     def setup(self):
         self.process = None
         self.active_profile = None
+        self.sage = False
         # Local identity for grouping this container's calls, never a host/account ID.
         self.container_id = uuid.uuid4().hex
+
+    def _comfy_flags(self):
+        return (*RUNTIME.comfy_flags, "--use-sage-attention") if self.sage else RUNTIME.comfy_flags
 
     def _start(self):
         started = time.perf_counter()
         for folder in (LOCAL_INPUT, LOCAL_OUTPUT, OUTPUTS):
             Path(folder).mkdir(parents=True, exist_ok=True)
         # Each category points at the CPU-prepared Volume. No auto-download nodes.
-        config = {"studio": {"base_path": WEIGHTS + "/models", "diffusion_models": "diffusion_models", "text_encoders": "text_encoders", "vae": "vae"}}
+        config = {"studio": {"base_path": WEIGHTS + "/models", "diffusion_models": "diffusion_models", "text_encoders": "text_encoders", "vae": "vae", "loras": "loras"}}
         import yaml
         config_path = Path("/tmp/studio-model-paths.yaml")
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
         self.process = subprocess.Popen(
-            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path), *RUNTIME.comfy_flags],
+            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path), *self._comfy_flags()],
             cwd=COMFY,
         )
         deadline = time.monotonic() + 240
@@ -177,6 +188,10 @@ class VideoWorker:
         method_deadline = time.monotonic() + REQUEST_TIMEOUT
         request = validate_payload(payload, PROFILE)
         profile = task_profile(request, PROFILE)
+        workflow = request.get("workflow", ORIGINAL)
+        gpu = request.get("gpu", RESOURCES.gpu)
+        if workflow != ORIGINAL and (not sage_image_id or gpu not in {"L40S", "H100"}):
+            raise ValueError("加速工作流需要 SageAttention 镜像和支持的显卡")
         # Preserve the original no-mode base/fast fingerprint. New requests
         # include their explicit mode and every image/video in the request.
         fingerprint = hashlib.sha256(json.dumps({"profile": PROFILE, "request": request}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -186,7 +201,7 @@ class VideoWorker:
         if output_path.exists() and record_path.exists():
             record = json.loads(record_path.read_text())
             fingerprints = {fingerprint}
-            if payload_mode(request) in {"text", "image"} and not request.get("reference_video_use_audio", False):
+            if workflow == ORIGINAL and "gpu" not in request and payload_mode(request) in {"text", "image"} and not request.get("reference_video_use_audio", False):
                 # The upgraded backend now sends inferred mode and audio=false
                 # for old jobs. They remain equivalent to their original T2V/I2V
                 # payload; real reference modes/media never use this fallback.
@@ -230,7 +245,7 @@ class VideoWorker:
                 video_name = video_path.name
             graph = build_workflow(request, PROFILE, image_name, end_image_name=end_image_name,
                                    reference_image_names=reference_names, reference_video_name=video_name)
-            if self.process is not None and self.active_profile is not None and self.active_profile != profile:
+            if self.process is not None and self.active_profile != (profile, workflow):
                 # The two large transformers must not remain resident together.
                 # Switch inside this same single GPU container, between jobs.
                 self._stop()
@@ -241,10 +256,13 @@ class VideoWorker:
             if needs_start:
                 weights.reload()
             check_model_cache(Path(WEIGHTS), profile)
+            if workflow != ORIGINAL:
+                accelerated_weights(Path(WEIGHTS), workflow)
+            self.sage = workflow != ORIGINAL
             if needs_start:
                 startup_seconds = self._start()
                 is_cold_start = True
-            self.active_profile = profile
+            self.active_profile = (profile, workflow)
             # Validate the real object schema before the one and only queue submission.
             info = _request("/object_info")
             missing = {n["class_type"] for n in graph.values()} - info.keys()
@@ -287,7 +305,7 @@ class VideoWorker:
             generation_seconds = round(elapsed, 3)
             startup_seconds = round(startup_seconds, 3)
             resource_usage = resource_sampler.stop()
-            resource_usage.update(_resource_configuration())
+            resource_usage.update(_resource_configuration(gpu, self._comfy_flags()))
             result = {
                 "output_path": output_path.name,
                 "resource_usage": resource_usage,
@@ -315,7 +333,7 @@ class VideoWorker:
             # This is container telemetry, not a Modal billing measurement.
             if resource_usage is None:
                 resource_usage = resource_sampler.stop()
-                resource_usage.update(_resource_configuration())
+                resource_usage.update(_resource_configuration(gpu, self._comfy_flags()))
             try:
                 print("Container resource samples: " + json.dumps(resource_usage, sort_keys=True), flush=True)
             except Exception:

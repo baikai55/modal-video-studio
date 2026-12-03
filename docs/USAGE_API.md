@@ -6,6 +6,8 @@
 
 可选查询参数：`month=YYYY-MM`（默认 UTC 当前月，与官方账单一致）、`limit=100`（1–500）、`offset=0`。summary 总是汇总完整月份，分页只影响 records。
 
+下方金额示例使用2026-11-08的历史L40S费率，仅说明字段；实际记录使用每条任务保存的显卡与计价快照，当前部署示例配置见文末。
+
 ```json
 {
   "currency": "USD",
@@ -78,7 +80,7 @@
 - `is_cold_start`：仅表示本次是否启动 ComfyUI 进程。未知为 null。
 - `measurement_status` 为 `complete` / `partial` / `unknown` / `not_started`。complete 只指本方法内计量分项齐全，**不表示完整账单**。
 - queued/cancelled 且从未启动属于 not_started；失败或运行中没有计量信息属于 unknown。旧任务不补造启动分项。
-- 同一可识别 `container_id` 的最后一次已计量任务只分配一次空闲**预留估算**，新记录默认 5 秒，按当前综合费率约 $0.003682，不是实际空闲费用；随着同容器后续任务出现会移动该预留。无法识别容器时空闲预留为0，notes明确说明未计入未知空闲。
+- 同一可识别 `container_id` 的最后一次已计量任务只分配一次空闲**预留估算**，新记录默认5秒，金额按该任务保存的GPU/CPU/内存费率计算，不是实际空闲费用；随着同容器后续任务出现会移动该预留。无法识别容器时空闲预留为0，notes明确说明未计入未知空闲。
 - 删除视频或任务不会删除用量台账；记录不保存提示词、原图或密钥。
 - 当前配置 rates 用于新记录；已保存记录保留其计价配置，包括调整前的 60 秒空闲预留与原估算费用，不按新默认值追溯重算。预算余额是“月预算减本项目已知估算”，不扣减账户快照、不冒充账户余额。
 - 汇总费用不包含未知失败任务、容器引导、模型CPU缓存下载、其他项目、存储，CPU/内存实际用量超出请求的部分也不在估算中。
@@ -116,10 +118,14 @@
 
 ## 配置
 
-`MVS_MONTHLY_BUDGET_USD=30`；`MVS_INCLUDED_CREDIT_USD=30`；GPU默认1.95/3600美元/秒；CPU默认0.0473/3600美元/核秒；内存默认0.008/3600美元/GiB秒。可用 `MVS_GPU_USD_PER_SECOND`、`MVS_CPU_USD_PER_CORE_SECOND`、`MVS_MEMORY_USD_PER_GIB_SECOND` 覆盖。`MVS_CPU_CORES=4`；`MVS_MEMORY_GIB=64`；`MVS_IDLE_RESERVE_SECONDS=5`。
+`MVS_MONTHLY_BUDGET_USD=30`；`MVS_INCLUDED_CREDIT_USD=30`；CPU默认0.0473/3600美元/核秒；内存默认0.008/3600美元/GiB秒。可用`MVS_CPU_USD_PER_CORE_SECOND`、`MVS_MEMORY_USD_PER_GIB_SECOND`覆盖。`MVS_CPU_CORES=4`；`MVS_MEMORY_GIB=64`；`MVS_IDLE_RESERVE_SECONDS=5`。
+
+默认显卡由`MVS_GPU`指定，其费率使用`MVS_GPU_USD_PER_SECOND`；未设置时保留历史值1.95/3600美元/秒。非默认L40S使用`MVS_L40S_USD_PER_SECOND`（默认0.000553），非默认H100使用`MVS_H100_USD_PER_SECOND`（默认0.001192）。默认显卡的通用费率优先于对应专用费率。根目录`.env.example`已把默认L40S通用费率显式设为0.000553。
+
+新任务按所选显卡保存计价快照；更新部署配置或重新同步台账不会改写历史计价。响应顶层`rates`仅表示当前默认资源，逐任务估算使用各自快照，不能用一个顶层费率重算所有显卡的历史任务。
 
 `MVS_IDLE_RESERVE_SECONDS` 只控制项目预留估算，需与 GPU 部署的 `scaledown_window=5` 保持一致；修改它不会单独改变远端 GPU 的缩容设置。已核对的 Modal SDK 允许缩容窗口 2–3600 秒，但不保证设置 5 秒后恰好第 5 秒停止计费。较短窗口可能增加后续任务的冷启动次数。
 
-费率已于2026-11-08通过 Modal 公开SDK rates核实，精度高于网页展示四舍五入后的每秒价格。单价需随实际部署更新；不会抓取浏览器后台或私有API。
+历史L40S费率于2026-11-08通过Modal公开SDK rates核实；当前部署示例的L40S/H100每秒参考费率依据2026-12-02公开价格记录。单价需随实际部署更新，不把历史核对日期当成实时价格验证。
 
-CPU费率单位为物理核小时；CPU和系统内存按请求量与实际使用量的较高者计费，标量CPU请求不是硬上限。L40S＋4核＋64GiB的请求费率合计$2.6512/h。GPU部署使用MODAL_GPU_TYPE/MODAL_GPU_CPU_CORES/MODAL_GPU_MEMORY_MIB；网站MVS_*只控制展示与估算，必须同步。切换前确认排队与运行都为空，历史L40S8/A1008记录保留原计价。
+CPU费率单位为物理核小时；CPU和系统内存按请求量与实际使用量的较高者计费，标量CPU请求不是硬上限。Modal默认部署使用`MODAL_GPU_TYPE/MODAL_GPU_CPU_CORES/MODAL_GPU_MEMORY_MIB`；网站选择非默认显卡时通过`with_options`申请GPU及网站配置的CPU/内存资源，两边配置须匹配。价格变量只用于估算。变更默认部署前确认排队与运行都为空，历史记录保留原计价。

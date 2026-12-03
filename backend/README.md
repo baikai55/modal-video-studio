@@ -22,7 +22,10 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 | `MVS_STATIC_DIR` | `frontend/dist` |
 | `MVS_PROVIDER` | `modal`；`fake` 是显式离线测试模式，永远不产生真实视频 |
 | `MVS_MODEL` | `MiniMax H3`，界面显示的模型名 |
-| `MVS_GPU` | `L40S`，界面显示的 GPU 名；实际 GPU 由 Modal 部署指定 |
+| `MVS_GPU` | `L40S`，默认任务显卡，须与 Modal 默认部署一致；请求可另选 L40S / H100 |
+| `MODAL_SAGE_IMAGE_ID` | 默认空，仅提供原版；填写与 Modal 部署相同的现有 SageAttention 镜像 ID 后提供加速选项 |
+| `MVS_GPU_USD_PER_SECOND` | 默认显卡费率；未设置时为历史值 `1.95/3600`，`.env.example` 显式设置 L40S 为 `0.000553` |
+| `MVS_L40S_USD_PER_SECOND` / `MVS_H100_USD_PER_SECOND` | 非默认显卡的费率，分别默认 `0.000553` / `0.001192` 美元每秒 |
 | `MVS_PUBLIC_URL` | 可选，如 `https://video.example.com`；同源验证允许此网站 |
 | `MVS_COOKIE_SECURE` | `true`；本地 HTTP 开发才设 `false` |
 | `MVS_MAX_QUEUE` | `5`，排队任务上限（另允许一个正在运行的任务） |
@@ -41,6 +44,8 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 管理员可通过 `/api/share-keys` 创建和管理自定义分享 Key；朋友通过原登录接口提交 `{key:string}`。Key仅存摘要，改Key或禁用立即使既有会话失效，重新启用后需要重新登录。会话、任务与素材通过 share_key_id 关联，NULL明确表示管理员；旧数据库使用现有增量迁移方式补字段，保留文件、历史任务和用量台账。朋友仅访问和管理所属 Key 的内容，管理员可管理全部，账单和Key管理接口仅管理员可用；所有人共用原队列与存储上限。接口见 `docs/API.md`。
 
 分享 Key 为 4–128 字符且不含空白，前端可随机生成 16 位 Key。管理员删除 Key 时，在同一事务中撤销会话、将任务与素材归属改为管理员，再删除凭证；文件与用量台账保留。重新创建相同 Key 使用新的归属 ID。
+
+每条任务保存 `gpu` 和 `workflow`。后端校验显卡、生成模式与工作流组合，在同一事务中写入任务和计价快照；旧任务从历史台账补齐显卡，原计价不变。非默认显卡通过 Modal `with_options` 指定，H100使用`H100!`；网站仍由一个执行器依次派发。完整规格和模式限制见 `docs/API.md`。
 
 ## 状态和恢复
 
@@ -69,6 +74,6 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 
 ## 用量和官方账单
 
-`GET /api/usage` 按UTC月返回本项目的已知耗时、资源费用估算与单独空闲预留；台账不含提示词，删除作品仍保留用量记录。默认小时单价为L40S $1.95、CPU每物理核$0.0473、内存每GiB $0.008；4物理核64GiB请求合计 **$2.6512/小时**。CPU与系统内存按请求量和实际使用量的较大值计费，这里按请求资源估算。实际账单还包含未测得开销，不能把本项目估算剩余额称为真实账户余额。
+`GET /api/usage` 按UTC月返回本项目的已知耗时、资源费用估算与单独空闲预留；台账不含提示词，删除作品仍保留用量记录。每条任务使用提交时所选显卡的费率，默认显卡的 `MVS_GPU_USD_PER_SECOND` 优先于专用费率；CPU默认每物理核$0.0473/小时、内存每GiB $0.008/小时。CPU与系统内存按请求量和实际使用量的较大值计费，这里按请求资源估算。实际账单还包含未测得开销，不能把本项目估算剩余额称为真实账户余额。
 
 `GET /api/usage/billing` 使用公开 Modal SDK 取得官方账单；查询最长20秒、成功缓存5分钟、刷新最短30秒间隔，失败保留上次快照。免费额度参考余量只根据配置的月额度（默认30）减官方已抵扣credits计算，不含额外赠送额度和未入账费用。接口与完整字段说明见 `docs/USAGE_API.md`。

@@ -13,6 +13,7 @@ import warnings
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from gpu.options import FP8, TURBO, ORIGINAL, validate_workflow
 
 COMFY_COMMIT = "1332fabfcc507aa7c548cd5152071ed494c207e8"
 TEMPLATE_COMMIT = "21d7cc4fb9afd983957f2d2d6b1d583860ccb40b"
@@ -31,14 +32,18 @@ DIFFUSION_MODELS = {
     "fast": ("FastVideo/FastVideo-FastH3-Comfy", "diffusion_models/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors"),
     "reference": ("Comfy-Org/MiniMax-H3", "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"),
 }
+FP8_MODEL = "minimax_h3_ref2va_pruned_fp8_scaled.safetensors"
+TURBO_LORA = "minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"
 MIN_DURATION_SECONDS = 5
 MAX_DURATION_SECONDS = 15
 VIDEO_FPS = 24
+CANVAS_MULTIPLE = 32
 FRAME_INTERVAL = 17
 FRAME_OFFSET = 5
 PRESETS = {
     (width, height, seconds * VIDEO_FPS + (FRAME_OFFSET - seconds * VIDEO_FPS) % FRAME_INTERVAL, VIDEO_FPS)
-    for width, height in ((768, 512), (960, 544), (1344, 768))
+    for width, height in ((768, 512), (960, 544), (1344, 768), (1920, 1080),
+                         (512, 768), (544, 960), (768, 1344), (1080, 1920), (768, 768))
     for seconds in range(MIN_DURATION_SECONDS, MAX_DURATION_SECONDS + 1)
 }
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -72,7 +77,7 @@ def validate_payload(payload: Any, profile: str = "base") -> dict[str, Any]:
         raise ValueError("生成参数必须是对象")
     required = {"job_id", "prompt", "width", "height", "num_frames", "fps", "seed"}
     media_fields = {"image_base64", "end_image_base64", "reference_images_base64", "reference_video_base64"}
-    if not required.issubset(payload) or set(payload) - required - media_fields - {"mode", "reference_video_use_audio"}:
+    if not required.issubset(payload) or set(payload) - required - media_fields - {"mode", "reference_video_use_audio", "gpu", "workflow"}:
         raise ValueError("生成参数缺失或包含不支持的字段")
     if not isinstance(payload["job_id"], str) or not JOB_ID.fullmatch(payload["job_id"]):
         raise ValueError("任务编号无效")
@@ -89,6 +94,12 @@ def validate_payload(payload: Any, profile: str = "base") -> dict[str, Any]:
     mode = payload_mode(payload)
     if not isinstance(mode, str) or mode not in MODES:
         raise ValueError("生成模式无效")
+    workflow = payload.get("workflow", ORIGINAL)
+    validate_workflow(workflow, mode)
+    if "gpu" in payload and payload["gpu"] not in ("L40S", "H100", "A100-80GB"):
+        raise ValueError("显卡无效")
+    if workflow != ORIGINAL and task_profile(payload, profile) == "fast":
+        raise ValueError("所选工作流不适用于 FastH3")
     present = {key for key in media_fields if payload.get(key) is not None}
     expected = {
         "text": set(), "image": {"image_base64"},
@@ -267,9 +278,19 @@ def build_workflow(
     graph = json.loads(raw)
     conditioning = _find(graph, "MiniMaxH3ReferenceToVideo" if profile == "reference" else "MiniMaxH3ImageToVideo")
     inputs = graph[conditioning]["inputs"]
-    inputs.update(prompt=request["prompt"], width=request["width"], height=request["height"], length=request["num_frames"])
+    width = (request["width"] + CANVAS_MULTIPLE - 1) // CANVAS_MULTIPLE * CANVAS_MULTIPLE
+    height = (request["height"] + CANVAS_MULTIPLE - 1) // CANVAS_MULTIPLE * CANVAS_MULTIPLE
+    inputs.update(prompt=request["prompt"], width=width, height=height, length=request["num_frames"])
     graph[_find(graph, "RandomNoise")]["inputs"]["noise_seed"] = request["seed"]
-    graph[_find(graph, "CreateVideo")]["inputs"].update(fps=request["fps"], bit_depth=8, color_space="sRGB")
+    video_inputs = graph[_find(graph, "CreateVideo")]["inputs"]
+    video_inputs.update(fps=request["fps"], bit_depth=8, color_space="sRGB")
+    if (width, height) != (request["width"], request["height"]):
+        # H3 uses a 32px canvas; trim only the extra edge pixels for exact 1080p output.
+        graph["studio_output_crop"] = {"class_type": "ImageCrop", "inputs": {
+            "image": video_inputs["images"], "width": request["width"], "height": request["height"],
+            "x": (width - request["width"]) // 2, "y": (height - request["height"]) // 2,
+        }}
+        video_inputs["images"] = ["studio_output_crop", 0]
     if image_name:
         # This is the same optional first_frame input used by the official I2V template.
         graph["studio_input"] = {"class_type": "LoadImage", "inputs": {"image": image_name}}
@@ -300,8 +321,16 @@ def build_workflow(
     if profile in {"base", "reference"}:
         # Resolve the official turbo=false branch. Unused LoRA must not be downloaded
         # or validated, and preview resolution must never silently select distillation.
-        model = [_find(graph, "UNETLoader"), 0]
-        graph[_find(graph, "BasicScheduler")]["inputs"].update(model=model, steps=20)
+        workflow = request.get("workflow", ORIGINAL)
+        unet = _find(graph, "UNETLoader")
+        model = [unet, 0]
+        if workflow in FP8:
+            graph[unet]["inputs"]["unet_name"] = FP8_MODEL
+        graph[_find(graph, "BasicScheduler")]["inputs"].update(model=model, steps=4 if workflow in TURBO else 20)
+        if workflow in TURBO:
+            lora = _find(graph, "LoraLoaderModelOnly")
+            graph[lora]["inputs"].update(model=model, lora_name=TURBO_LORA, strength_model=1.0)
+            model = [lora, 0]
         graph[_find(graph, "BasicGuider")]["inputs"]["model"] = model
     output_id = _find(graph, "SaveVideo")
     graph[output_id]["inputs"].update(filename_prefix=f"studio/{request['job_id']}", format="mp4", **{"format.codec": "h264", "codec": "h264"})

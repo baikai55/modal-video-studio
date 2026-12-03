@@ -7,9 +7,28 @@ import os
 import struct
 from pathlib import Path
 
-from gpu.workflow import COMFY_COMMIT, model_files
+from gpu.workflow import COMFY_COMMIT, FP8_MODEL, TURBO_LORA, model_files
+from gpu.options import FP8, TURBO
 
 MANIFEST = "model-manifest.json"
+ACCELERATED_FILES = (
+    (FP8, "Comfy-Org/MiniMax-H3", "54472221d27c695fca9621b0c3ed52f06c4af707",
+     "diffusion_models/" + FP8_MODEL, "", 20958205608),
+    (TURBO, "lightx2v/Minimax-h3-Turbo", "30f485ed874aa44c8183348ad361c5eabad318da",
+     TURBO_LORA, "loras", 1956193000),
+)
+
+
+def accelerated_weights(root: Path, workflow: str | None = None, *, prepare: bool = False) -> None:
+    for variants, repo, revision, filename, folder, size in ACCELERATED_FILES:
+        if workflow is not None and workflow not in variants:
+            continue
+        directory = root / "models" / folder
+        path = directory / filename
+        if prepare and not path.is_file():
+            from huggingface_hub import hf_hub_download
+            hf_hub_download(repo, filename, revision=revision, local_dir=directory)
+        validate_safetensors(path, size)
 
 
 def validate_safetensors(path: Path, expected_size: int) -> None:

@@ -10,6 +10,7 @@ from typing import Iterator
 from .config import Settings
 from .measurements import clean_metrics
 from .generation import model_for_mode, reference_ids, selected_uploads
+from gpu.options import WORKFLOWS, ORIGINAL
 
 
 def now() -> str:
@@ -92,6 +93,8 @@ class Database:
                             "fps": "REAL", "num_frames": "INTEGER", "has_audio": "INTEGER NOT NULL DEFAULT 0",
                             "share_key_id": "TEXT REFERENCES share_keys(id)"},
                 "jobs": {"mode": "TEXT", "end_input_id": "TEXT",
+                         "workflow": "TEXT NOT NULL DEFAULT 'original'", "gpu": "TEXT",
+                         "is_benchmark": "INTEGER NOT NULL DEFAULT 0",
                          "reference_image_ids": "TEXT NOT NULL DEFAULT '[]'", "reference_video_id": "TEXT",
                          "reference_video_use_audio": "INTEGER NOT NULL DEFAULT 0",
                          "share_key_id": "TEXT REFERENCES share_keys(id)"},
@@ -103,6 +106,8 @@ class Database:
                     if name not in columns:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
             db.execute("UPDATE jobs SET mode=CASE WHEN input_id IS NULL THEN 'text' ELSE 'image' END WHERE mode IS NULL")
+            db.execute("""UPDATE jobs SET gpu=COALESCE(
+                (SELECT gpu FROM usage_ledger WHERE job_id=jobs.id), ?) WHERE gpu IS NULL""", (self.settings.gpu,))
             self.sync_usage(db)
 
     def record_usage(self, db: sqlite3.Connection, row: sqlite3.Row | dict) -> None:
@@ -117,6 +122,10 @@ class Database:
             metrics = clean_metrics(json.loads(row["metrics"] or "{}"))
         except (ValueError, TypeError):
             metrics = {}
+        gpu = dict(row).get("gpu") or self.settings.gpu
+        # Existing snapshots include retired GPUs and their original rates.
+        snapshot = db.execute("SELECT pricing FROM usage_ledger WHERE job_id=?", (row["id"],)).fetchone()
+        pricing = snapshot["pricing"] if snapshot else json.dumps(self.settings.pricing_snapshot(gpu))
         db.execute(
             """INSERT INTO usage_ledger
             (job_id,status,created_at,started_at,completed_at,period_at,preset_id,model,gpu,metrics,pricing)
@@ -125,8 +134,8 @@ class Database:
                 started_at=excluded.started_at, completed_at=excluded.completed_at,
                 period_at=excluded.period_at, metrics=excluded.metrics""",
             (row["id"], row["status"], row["created_at"], row["started_at"], row["completed_at"],
-             period_at, row["preset_id"], model_for_mode(dict(row).get("mode") or "text"), self.settings.gpu, json.dumps(metrics) if metrics else None,
-             json.dumps(self.settings.pricing_snapshot())),
+             period_at, row["preset_id"], model_for_mode(dict(row).get("mode") or "text"), gpu, json.dumps(metrics) if metrics else None,
+             pricing),
         )
 
     def sync_usage(self, connection: sqlite3.Connection | None = None) -> None:
@@ -199,6 +208,10 @@ def public_job(row: dict) -> dict:
     result["reference_video_has_audio"] = bool(row.get("reference_video_has_audio", False))
     result["can_recover"] = row["status"] == "failed" and bool(row.get("call_id"))
     result["model"] = model_for_mode(result["mode"])
+    result["gpu"] = row.get("gpu")
+    result["workflow"] = row.get("workflow", ORIGINAL)
+    result["workflow_label"] = WORKFLOWS[result["workflow"]]
+    result["is_benchmark"] = bool(row.get("is_benchmark"))
     done = row["status"] == "succeeded"
     result["video_url"] = f"/api/jobs/{row['id']}/video" if done else None
     result["download_url"] = f"/api/jobs/{row['id']}/download" if done else None

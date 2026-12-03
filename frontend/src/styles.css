@@ -125,6 +125,10 @@ button svg, a svg { flex-shrink: 0; }
 .mode-switch > button { display: flex; align-items: center; justify-content: center; gap: 7px; flex: 1; padding: 9px 6px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #787773; font-size: 12px; transition: background .15s, color .15s; }
 .mode-switch > button.selected { background: white; color: #62615d; border-color: #e9e8e4; box-shadow: 0 1px 3px #403f3b09; font-weight: 550; }
 .form-field { margin-bottom: 22px; }
+.workflow-fields { display: grid; grid-template-columns: minmax(76px, 1fr) minmax(0, 2.5fr); gap: 10px; margin-bottom: 22px; }
+.workflow-fields label { display: grid; gap: 7px; font-size: 13px; font-weight: 600; }
+.workflow-fields select { width: 100%; min-width: 0; padding: 8px 4px; border: 1px solid #d5d4cf; border-radius: 6px; background: white; color: inherit; font: inherit; font-weight: 400; }
+.work-workflow { margin: 0 16px 12px; color: #5c5b55; font-size: 12px; line-height: 1.5; }
 .field-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; gap: 10px; }
 .field-label label, .preset-fieldset legend { font-size: 12px; font-weight: 550; color: #605f5b; }
 .field-label > span { font-size: 11px; color: #84837f; white-space: nowrap; }
@@ -145,7 +149,12 @@ button svg, a svg { flex-shrink: 0; }
 .upload-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; background: #f6f5f1db; color: #5c5b57; font-size: 12px; }
 .preset-fieldset { border: 0; margin: 0 0 16px; padding: 0; min-width: 0; }
 .preset-fieldset legend { margin-bottom: 10px; }
-.preset-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.workflow-description { margin: -5px 0 17px; color: #777268; font-size: 11px; line-height: 1.7; }
+.preset-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; margin-bottom: 10px; border-radius: 7px; background: #eeece6; }
+.preset-tabs button { border: 0; border-radius: 5px; padding: 8px 4px; background: transparent; color: #777268; font-size: 12px; }
+.preset-tabs button[aria-selected="true"] { background: #fff; color: #37332c; box-shadow: 0 1px 3px #0000000d; }
+.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.preset-option:only-child { grid-column: 1 / -1; }
 .preset-option { position: relative; min-width: 0; padding: 11px 11px 10px; border: 1px solid #e4e3df; border-radius: 7px; cursor: pointer; color: #787773; transition: background .15s, border .15s; }
 .preset-option:hover { border-color: #898884; }
 .preset-option.selected { border-color: #91908c; background: #f8f7f3; }

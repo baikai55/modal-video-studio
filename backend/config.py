@@ -50,6 +50,9 @@ class Settings:
     included_credit_usd: float = 30.0
     modal_billing_url: str = "https://modal.com/settings"
     gpu_usd_per_second: float = 1.95 / 3600
+    h100_usd_per_second: float = 0.001192
+    l40s_usd_per_second: float = 0.000553
+    sage_image_id: str = ""
     cpu_usd_per_core_second: float = 0.0473 / 3600
     memory_usd_per_gib_second: float = 0.008 / 3600
     cpu_cores: float = 4.0
@@ -82,6 +85,9 @@ class Settings:
             included_credit_usd=float(os.getenv("MVS_INCLUDED_CREDIT_USD", "30")),
             modal_billing_url=os.getenv("MVS_MODAL_BILLING_URL", "https://modal.com/settings"),
             gpu_usd_per_second=float(os.getenv("MVS_GPU_USD_PER_SECOND", str(1.95 / 3600))),
+            h100_usd_per_second=float(os.getenv("MVS_H100_USD_PER_SECOND", "0.001192")),
+            l40s_usd_per_second=float(os.getenv("MVS_L40S_USD_PER_SECOND", "0.000553")),
+            sage_image_id=os.getenv("MODAL_SAGE_IMAGE_ID", ""),
             cpu_usd_per_core_second=float(os.getenv("MVS_CPU_USD_PER_CORE_SECOND", str(0.0473 / 3600))),
             memory_usd_per_gib_second=float(os.getenv("MVS_MEMORY_USD_PER_GIB_SECOND", str(0.008 / 3600))),
             cpu_cores=float(os.getenv("MVS_CPU_CORES", "4")),
@@ -107,6 +113,7 @@ class Settings:
         if self.max_storage_bytes < self.max_output_bytes or self.min_free_disk_bytes < 0:
             raise ValueError("视频存储上限必须至少容纳一个最大视频文件")
         price_values = (self.monthly_budget_usd, self.included_credit_usd, self.gpu_usd_per_second,
+                        self.h100_usd_per_second, self.l40s_usd_per_second,
                         self.cpu_usd_per_core_second, self.memory_usd_per_gib_second,
                         self.cpu_cores, self.memory_gib, self.idle_reserve_seconds)
         if any(not math.isfinite(value) or value < 0 for value in price_values):
@@ -114,24 +121,31 @@ class Settings:
         if self.cpu_cores <= 0 or self.memory_gib <= 0 or self.idle_reserve_seconds > 3600:
             raise ValueError("CPU/内存配置必须大于零，空闲预留最多3600秒")
 
-    def pricing_snapshot(self) -> dict:
+    @property
+    def selectable_gpus(self) -> list[str]:
+        return list(dict.fromkeys((self.gpu, "L40S", "H100")))
+
+    def pricing_snapshot(self, gpu: str | None = None) -> dict:
+        gpu = gpu or self.gpu
+        rates = {"L40S": self.l40s_usd_per_second, "H100": self.h100_usd_per_second,
+                 self.gpu: self.gpu_usd_per_second}
         return {
-            "gpu": self.gpu,
-            "gpu_usd_per_second": self.gpu_usd_per_second,
+            "gpu": gpu,
+            "gpu_usd_per_second": rates[gpu],
             "cpu_usd_per_core_second": self.cpu_usd_per_core_second,
             "memory_usd_per_gib_second": self.memory_usd_per_gib_second,
             "cpu_cores": self.cpu_cores,
             "memory_gib": self.memory_gib,
             "idle_reserve_seconds": self.idle_reserve_seconds,
-            "verified_at": "2026-11-08",
-            "source_url": "https://modal.com/docs/sdk/py/latest/Workspace#billingrates",
+            "verified_at": "2026-12-02" if gpu == "H100" or (gpu == "L40S" and rates[gpu] == 0.000553) else "2026-11-08",
+            "source_url": "https://modal.com/pricing",
         }
 
 
 PRESETS = [
     {
         "id": "preview",
-        "label": "轻量预览",
+        "label": "横屏 · 轻量预览",
         "width": 768,
         "height": 512,
         "num_frames": 124,
@@ -140,7 +154,7 @@ PRESETS = [
     },
     {
         "id": "standard",
-        "label": "标准短片",
+        "label": "横屏 · 标准短片",
         "width": 960,
         "height": 544,
         "num_frames": 124,
@@ -149,11 +163,65 @@ PRESETS = [
     },
     {
         "id": "hd",
-        "label": "高清短片",
+        "label": "横屏 · 高清短片",
         "width": 1344,
         "height": 768,
         "num_frames": 124,
         "fps": 24,
         "description": "更高分辨率，等待时间可能更长。",
+    },
+    {
+        "id": "fullhd",
+        "label": "横屏 · 1080p",
+        "width": 1920,
+        "height": 1080,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "1920×1080 全高清，显存和等待时间更高。",
+    },
+    {
+        "id": "portrait-preview",
+        "label": "竖屏 · 轻量预览",
+        "width": 512,
+        "height": 768,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "竖屏试片，适合先看人物和构图。",
+    },
+    {
+        "id": "portrait-standard",
+        "label": "竖屏 · 标准短片",
+        "width": 544,
+        "height": 960,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "适合手机竖屏观看，保留更多画面细节。",
+    },
+    {
+        "id": "portrait-hd",
+        "label": "竖屏 · 高清短片",
+        "width": 768,
+        "height": 1344,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "竖屏高清画面，等待时间可能更长。",
+    },
+    {
+        "id": "portrait-fullhd",
+        "label": "竖屏 · 1080p",
+        "width": 1080,
+        "height": 1920,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "1080×1920 竖屏全高清，显存和等待时间更高。",
+    },
+    {
+        "id": "square",
+        "label": "方形 · 标准短片",
+        "width": 768,
+        "height": 768,
+        "num_frames": 124,
+        "fps": 24,
+        "description": "1:1 方形构图，适合突出主体。",
     },
 ]

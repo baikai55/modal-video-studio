@@ -2,7 +2,7 @@
 
 默认使用 **MiniMax H3 基础 FL2VA / Ref2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生、单张首帧图生和首尾帧使用官方 `MiniMaxH3ImageToVideo`；多图参考、动作迁移和视频编辑使用官方 `MiniMaxH3ReferenceToVideo`。输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
 
-六种生成模式与可选原声参考已实现并上线。首尾帧、Ref2VA 两图＋视频＋配对声音各完成一条 768×512 真实 GPU 预览验收；参考高清、声音相似度及每种参考模式的独立质量评估尚未完成。验收素材、成片观察及边界见 `docs/STATE.md`。
+六种生成模式与可选原声参考已实现并上线。首尾帧、Ref2VA 两图＋视频＋配对声音各完成一条 768×512 真实 GPU 预览验收。2026-12-02追加L40S、H100各五种Ref2VA工作流的1344×768、243帧对照；声音相似度、每种参考模式的独立质量评估、新增竖屏/方形/1080p及15秒生成尚未验收。验收素材、成片观察及边界见 `docs/STATE.md`。
 
 截至 2026-11-08，全项目 200 项离线测试通过（后端 61 项、GPU 模块 139 项），前端构建通过。已完成源码核对、Modal 1.6.3 部署、远端镜像构建、CPU 模型缓存，以及 L40S 上的真实文生、标准/高清单图生和上述两条新增模式预览。第三条标准档与 1344×768 高清图生通过动态验收；第二条几乎静止的结果保留为对比。相同高清输入的 A100 80GB / 8 核对照已完成，本次比原 L40S / 8 核更慢、估算更贵；4 核对照与最终部署状态见 `docs/STATE.md`。FastH3 尚未实测，不把单次测量当成固定速度或每月产量承诺。
 
@@ -52,7 +52,7 @@
 - API 文件是官方已经导出的子图展开结果；图生视频的 `first_frame` 接法另与同版本 `templates/video_minimax_h3_i2v.json` 及核心节点源码核对。
 - 上游模板许可保存在 `templates/LICENSE.upstream`。模型许可请见对应模型仓库；不能把模板的 MIT 许可当成模型许可。
 
-`workflow.py` 验证模板 hash 后，写入用户输入、预设和输出名，并解析 FL2VA/Ref2VA 的 `turbo=false` 路径、删除无用的 LoRA/开关节点。两套官方非 Turbo 模板均为 20 步、`res_multistep`、`simple`、`denoise=1`；R2V 注释虽建议也可尝试其它 scheduler，本项目保留其实际默认值。提示词原样传给模型，不添加本项目的额外内容过滤或自动改写。**这不构成对模型训练行为或所谓“无审查版”的保证。**
+`workflow.py` 验证模板 hash 后，写入用户输入、预设和输出名。默认解析 FL2VA/Ref2VA 的非Turbo路径；仅显式选择Turbo时接入固定LoRA并改为4步，随后删除未使用节点。两套官方非Turbo模板均为20步、`res_multistep`、`simple`、`denoise=1`；R2V注释虽建议也可尝试其它scheduler，本项目保留其实际默认值。提示词原样传给模型，不添加本项目的额外内容过滤或自动改写。**这不构成对模型训练行为或所谓“无审查版”的保证。**
 
 ## 模型清单
 
@@ -118,8 +118,27 @@ $env:MODAL_GPU_MEMORY_MIB = '65536'
 | `MODAL_OUTPUT_VOLUME` | `modal-video-studio-outputs` |
 | `MODAL_H3_PROFILE` | `base` |
 | `MODAL_HF_SECRET` | 不启用 |
+| `MODAL_SAGE_IMAGE_ID` | 空；加速工作流需填写已有 SageAttention 镜像 ID |
 
 GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回输出 Volume 相对路径和测量指标。输入图片通过 base64 传递，经解码、EXIF 转向和 RGB 标准化；最长边超过 2048 时等比缩小，不支持 URL/文件路径输入。
+
+## 按任务选择显卡与加速工作流
+
+网站当前提供L40S和H100。默认部署仍为L40S，H100任务由后端通过`VideoWorker.with_options(gpu="H100!", cpu=4, memory=65536)`选择，CPU/内存实际取网站配置。`MODAL_GPU_TYPE`仍只接受L40S或A100-80GB；不要把H100填入此部署变量。任务按网站单执行器依次提交。
+
+`original`使用INT8/PyTorch/20步；`sage-int8`使用INT8/SageAttention/20步，两者支持全部六种模式。`sage-fp8`使用FP8/SageAttention/20步，`turbo-int8`和`turbo-fp8`使用对应精度、SageAttention及四步Turbo；后三种只支持reference/motion/edit。切换模型或工作流时重启同一worker内的ComfyUI进程。
+
+启用加速选项需复用工作区中已有、与本项目固定ComfyUI/Torch版本匹配且已编译SageAttention的镜像。当前仓库通过镜像ID使用该环境，不包含SageAttention镜像的构建脚本。网站`.env`与Modal部署进程均须设置相同的`MODAL_SAGE_IMAGE_ID`；Modal CLI不会自动读取网站`.env`。未配置时网站仅显示原版，GPU也会拒绝加速请求。
+
+```powershell
+# 填写自己工作区已有的镜像 ID，然后重新部署定义。
+$env:MODAL_SAGE_IMAGE_ID = '填写已有SageAttention镜像ID'
+.\.venv\Scripts\python.exe -m modal deploy -m gpu.modal_app
+# CPU函数准备Ref2VA、FP8和Turbo附加权重，不启动GPU。
+.\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_models --include-reference --include-accelerated
+```
+
+FP8文件为`diffusion_models/minimax_h3_ref2va_pruned_fp8_scaled.safetensors`，固定Comfy-Org revision `54472221d27c695fca9621b0c3ed52f06c4af707`。Turbo使用`minimax_h3_ref2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors`，固定lightx2v revision `30f485ed874aa44c8183348ad361c5eabad318da`，存于模型卷的`models/loras/`。只有显式的`--include-accelerated`才下载这两项；生成前按所选工作流检查所需文件，缺失时报错，不在GPU上自动下载。
 
 ## 生成模式与参考输入
 
@@ -144,7 +163,7 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 正常 `MODAL_H3_PROFILE=base` 部署按任务模式选择 FL2VA 或 Ref2VA，无需另起 GPU 服务。跨 checkpoint 的相邻任务会在同一 GPU 容器内停止旧 Comfy 进程后启动新进程，释放上一套 Transformer；同模型热任务复用进程。切换会增加启动和加载时间，不能沿用已测 FL2VA 耗时估计 Ref2VA。
 
-preview 为768×512，standard 为960×544，hd 为1344×768，均为24fps。时长可填写5–15秒整数，按`17k+5`向上对齐；默认5秒为124帧，10秒为243帧，15秒为362帧。GPU只接受这11个整数时长对应的帧数与既有三档分辨率。历史124帧任务与模板、权重、20步采样保持原行为；长片GPU实测范围见docs/STATE.md。宽高均按32像素对齐，官方节点给出的训练时长区间约124–362帧，不使用低于该区间的107帧。
+提供九档输出规格：横屏 preview 768×512、standard 960×544、hd 1344×768、fullhd 1920×1080；竖屏 portrait-preview 512×768、portrait-standard 544×960、portrait-hd 768×1344、portrait-fullhd 1080×1920；方形 square 768×768。均为24fps，时长可填写5–15秒整数，按`17k+5`向上对齐；默认5秒为124帧，10秒为243帧，15秒为362帧。GPU只接受这11个整数时长对应的帧数与九档输出分辨率。1080p先按32像素对齐生成1920×1088或1088×1920，编码前用固定ComfyUI版本内置的ImageCrop居中裁去多出的8像素；最终MP4按任务声明的1920×1080或1080×1920核验，其它档不经过裁剪。官方节点给出的训练时长区间约124–362帧，不使用低于该区间的107帧；新增尺寸和长片的GPU实测范围见docs/STATE.md。
 
 ## 可选 FastH3
 

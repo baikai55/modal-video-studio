@@ -23,6 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
+from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
 from .provider import ModalProvider, OfflineProvider, Provider
@@ -93,7 +94,9 @@ class ShareKeyPatchBody(BaseModel):
 class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=2000)
-    preset_id: Literal["preview", "standard", "hd"]
+    preset_id: Literal["preview", "standard", "hd", "fullhd", "portrait-preview", "portrait-standard", "portrait-hd", "portrait-fullhd", "square"]
+    workflow: str = ORIGINAL
+    gpu: str | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)] = DEFAULT_DURATION_SECONDS
     seed: Annotated[StrictInt, Field(ge=0, le=2147483647)] | None = None
     input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -106,6 +109,7 @@ class JobBody(BaseModel):
     @model_validator(mode="after")
     def matching_inputs(self):
         self.mode = self.mode or ("image" if self.input_id else "text")
+        validate_workflow(self.workflow, self.mode)
         validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id)
         if self.reference_video_use_audio and (self.mode not in REFERENCE_MODES or not self.reference_video_id):
             raise ValueError("原声参考需要选择含声音的参考视频")
@@ -412,7 +416,11 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
 
     @app.get("/api/presets", dependencies=auth)
     def presets():
-        return {"presets": PRESETS, "model": settings.model}
+        workflows = [{"id": key, "label": label,
+                      "modes": sorted(REFERENCE_MODES) if key in REFERENCE_WORKFLOWS else ALL_MODES}
+                     for key, label in WORKFLOWS.items() if key == ORIGINAL or settings.sage_image_id]
+        return {"presets": PRESETS, "model": settings.model, "workflows": workflows,
+                "gpus": settings.selectable_gpus, "default_gpu": settings.gpu}
 
     @app.get("/api/usage", dependencies=admin)
     def usage(
@@ -555,6 +563,11 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         if not provider.configured():
             raise HTTPException(503, "Modal 尚未配置，暂时不能提交生成")
         preset = next(preset for preset in PRESETS if preset["id"] == body.preset_id)
+        gpu = settings.gpu if body.gpu is None else body.gpu
+        if gpu not in settings.selectable_gpus:
+            raise HTTPException(422, "请选择可用显卡")
+        if body.workflow != ORIGINAL and (not settings.sage_image_id or gpu not in {"L40S", "H100"}):
+            raise HTTPException(422, "该加速工作流需要已部署 SageAttention 的 L40S 或 H100")
         job_id = uuid.uuid4().hex
         seed = body.seed if body.seed is not None else secrets.randbelow(2147483648)
         with database.connection() as connection:
@@ -573,10 +586,12 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                     raise HTTPException(422, "参考视频没有音轨，请关闭原声参考或上传含声音的视频")
             connection.execute(
                 """INSERT INTO jobs(id,status,prompt,preset_id,seed,input_id,created_at,width,height,num_frames,fps,
-                mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id,workflow,gpu)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, "queued", body.prompt, body.preset_id, seed, body.input_id, now(),
                  preset["width"], preset["height"], frames_for_duration(body.duration_seconds), preset["fps"], body.mode,
-                 body.end_input_id, json.dumps(body.reference_image_ids), body.reference_video_id, int(body.reference_video_use_audio), identity["share_key_id"]),
+                 body.end_input_id, json.dumps(body.reference_image_ids), body.reference_video_id, int(body.reference_video_use_audio),
+                 identity["share_key_id"], body.workflow, gpu),
             )
             database.record_usage(connection, connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         return public_job(database.job(job_id))

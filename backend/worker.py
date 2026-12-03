@@ -89,6 +89,10 @@ class JobWorker:
     def payload(self, job: dict) -> dict:
         result = {key: job[key] for key in ("prompt", "width", "height", "num_frames", "fps", "seed")}
         result["job_id"] = job["id"]
+        if job.get("workflow", "original") != "original":
+            result["workflow"] = job["workflow"]
+        if job.get("gpu"):
+            result["gpu"] = job["gpu"]
         mode = job.get("mode") or ("image" if job.get("input_id") else "text")
         references = reference_ids(job)
         try:

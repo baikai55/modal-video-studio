@@ -4,9 +4,9 @@
 
 本项目使用 Docker Compose，支持 Linux ARM64 / AMD64。应用目录建议 `/opt/modal-video-studio`。
 
-截至 2026-11-08，网站与余额用量页已经部署至 Oracle ARM 服务器，站点为 <https://video.yueming.uk>。HTTPS 登录页和健康检查正常，部署期间的 502 已解决；文生视频与 960×544 标准档单图生视频均已真实生成并回传。第三条图生视频已确认镜头明显向石桥推进，通过动态验收。下列部署命令用于维护或重建，不需要为了使用网站重复部署。
+截至2026-12-03，网站、分享Key、余额用量页、显卡/工作流选择和九档规格已经部署至Oracle ARM服务器，站点为 <https://video.yueming.uk>。最新页面追加了工作流质量/速度备注。下列部署命令用于维护或重建，不需要为了使用网站重复部署。
 
-此前基础版通过71项离线测试（后端39项、GPU模块32项）及前端构建。提供preview 768×512、standard 960×544、hd 1344×768三档；当前时长可填写5–15秒整数，24fps，按17k+5向上对齐，默认124帧约5.2秒。此前高清默认短片已完成真实图生与运动验收；新时长与布局的部署、检查和实测范围以docs/STATE.md为准。已有受保护媒体的Range播放与下载行为沿用。
+规格包含四档横屏、四档竖屏和一档方形，尺寸见根目录README。时长可填写5–15秒整数，24fps，按17k+5向上对齐，默认124帧约5.2秒。已有1344×768、243帧的十组显卡/工作流实测；新增竖屏、方形、1080p和15秒视频尚未完成GPU生成验收。部署、检查和实测范围以`docs/STATE.md`为准。
 
 首次部署：复制源码与 `.env`，然后：
 
@@ -78,6 +78,14 @@ GPU 默认单容器、空闲缩至零。启动、模型加载、生成及等候�
 
 ## GPU资源同步
 
-当前默认L40S、4物理核CPU、64GiB系统内存，5秒空闲窗口。Modal部署环境为MODAL_GPU_TYPE=L40S、MODAL_GPU_CPU_CORES=4、MODAL_GPU_MEMORY_MIB=65536；网站.env为MVS_GPU=L40S、MVS_CPU_CORES=4、MVS_MEMORY_GIB=64、MVS_GPU_USD_PER_SECOND=0.0005416666666666666。MVS_*不会改变GPU资源，只影响展示/估算。换GPU或CPU前确认排队和运行均为空，短暂停止本网站入口，再部署Modal并同步网站.env后恢复；保留其它.env字段及历史计价。性能对照见docs/STATE.md。
+默认仍为L40S、4物理核CPU、64GiB系统内存、5秒空闲窗口。Modal默认部署使用`MODAL_GPU_TYPE=L40S`、`MODAL_GPU_CPU_CORES=4`、`MODAL_GPU_MEMORY_MIB=65536`；网站`.env`使用`MVS_GPU=L40S`、`MVS_CPU_CORES=4`、`MVS_MEMORY_GIB=64`。两边默认配置须一致。
+
+网页每条任务可另选L40S或H100。非默认显卡通过Modal `with_options`覆盖GPU，并采用网站的CPU/内存配置；这些参数会影响该任务实际申请的资源。`MODAL_GPU_TYPE`本身仍只接受L40S或A100-80GB，H100走任务选择路径。
+
+`.env.example`显式设置`MVS_GPU_USD_PER_SECOND=0.000553`、`MVS_L40S_USD_PER_SECOND=0.000553`、`MVS_H100_USD_PER_SECOND=0.001192`。默认显卡使用第一个费率，其它显卡使用专用费率；价格变量仅用于估算，不改变平台收费。未设置第一个变量时仍使用代码保留的历史默认值`1.95/3600`，部署时需显式核对价格。
+
+加速工作流还需在网站`.env`和Modal部署进程中设置相同的`MODAL_SAGE_IMAGE_ID`，并在Modal模型卷准备Ref2VA、FP8和Turbo所需文件；完整前置条件与CPU缓存命令见`gpu/README.md`。只修改网站变量不能把SageAttention安装到远端镜像中。
+
+变更默认部署资源或推理镜像前确认排队和运行均为空，短暂停止本网站入口，再部署Modal并同步网站`.env`后恢复；保留其它配置和历史计价。普通任务的L40S/H100选择不需要重新部署。性能对照见`docs/STATE.md`。
 
 若曾测试A100显存驻留，恢复L40S部署时必须同时设置MODAL_H3_RUNTIME=default；a100-resident仅允许A100-80GB，默认不启用。该变量属于GPU部署环境，不是网站MVS_*计价配置。

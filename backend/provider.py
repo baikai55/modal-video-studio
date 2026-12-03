@@ -43,8 +43,17 @@ class ModalProvider:
     def submit(self, payload: dict) -> str:
         import modal
 
-        worker = modal.Cls.from_name(self.settings.modal_app_name, self.settings.modal_class_name)()
-        call = worker.generate.spawn(payload)
+        worker = modal.Cls.from_name(self.settings.modal_app_name, self.settings.modal_class_name)
+        gpu = payload.get("gpu", self.settings.gpu)
+        if gpu not in self.settings.selectable_gpus:
+            raise ProviderError("任务指定的显卡不可用")
+        if gpu != self.settings.gpu:
+            worker = worker.with_options(gpu="H100!" if gpu == "H100" else gpu,
+                                         cpu=self.settings.cpu_cores, memory=round(self.settings.memory_gib * 1024))
+        elif payload.get("workflow", "original") == "original":
+            # Preserve legacy payloads and their saved result fingerprints.
+            payload = {key: value for key, value in payload.items() if key != "gpu"}
+        call = worker().generate.spawn(payload)
         return call.object_id
 
     def poll(self, call_id: str) -> dict | None:

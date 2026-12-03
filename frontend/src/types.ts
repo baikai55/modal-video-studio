@@ -1,5 +1,6 @@
 export type JobStatus = 'queued' | 'starting' | 'running' | 'recovering' | 'succeeded' | 'failed' | 'cancelled';
 export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit';
+export interface WorkflowOption { id: string; label: string; modes: GenerationMode[]; }
 export interface SessionIdentity { role: 'admin' | 'guest'; name: string; }
 export type SessionResponse = { authenticated: false } | ({ authenticated: true } & SessionIdentity);
 export interface ShareKey { id: string; name: string; enabled: boolean; created_at: string; }
@@ -12,6 +13,10 @@ export interface Job {
   status: JobStatus;
   prompt: string;
   preset_id: string;
+  gpu: string;
+  workflow: string;
+  workflow_label: string;
+  is_benchmark: boolean;
   seed: number;
   input_id: string | null;
   mode?: GenerationMode;

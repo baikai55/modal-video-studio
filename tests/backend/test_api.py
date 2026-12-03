@@ -145,7 +145,7 @@ def test_preset_dimensions_are_advertised_and_persisted(api, preset_id, width, h
     client, app = api
     login(client)
     presets = {preset["id"]: preset for preset in client.get("/api/presets").json()["presets"]}
-    assert set(presets) == {"preview", "standard", "hd"}
+    assert set(presets) == {"preview", "standard", "hd", "fullhd", "portrait-preview", "portrait-standard", "portrait-hd", "portrait-fullhd", "square"}
     fields = ("width", "height", "num_frames", "fps")
     expected = (width, height, 124, 24)
     assert tuple(presets[preset_id][field] for field in fields) == expected

@@ -95,7 +95,7 @@ $env:MVS_COOKIE_SECURE='false'
 npm --prefix frontend run build
 ```
 
-现有测试使用离线 provider 和 SQLite 测试夹具，不调用真实 GPU。提交前按 `AGENTS.md` 检查认证、参数校验、队列恢复、权限及下载，并在浏览器核对真实页面。历次检查数量、真实媒体与GPU验收结果见 `docs/STATE.md`；历史通过记录不代表当前版本已重新运行全部检查。
+现有测试使用离线 provider 和 SQLite 测试夹具，不调用真实 GPU。按 `AGENTS.md` 仅验证实际改动影响的行为；纯文档修改做静态核对，已有通过结果在相关代码未变时直接复用，不因提交或推送扩大验证范围。上方为完整检查命令，日常按影响范围选择现有检查。历次检查数量、真实媒体与GPU验收结果见 `docs/STATE.md`；历史通过记录不代表当前版本已重新运行全部检查。
 
 ## 费用
 

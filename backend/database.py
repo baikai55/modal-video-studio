@@ -10,6 +10,7 @@ from typing import Iterator
 from .config import Settings
 from .measurements import clean_metrics
 from .generation import model_for_mode, reference_ids, selected_uploads
+from gpu.image_workflow import IMAGE_MODE
 from gpu.options import WORKFLOWS, ORIGINAL
 
 
@@ -213,7 +214,10 @@ def public_job(row: dict) -> dict:
     result["workflow_label"] = WORKFLOWS[result["workflow"]]
     result["is_benchmark"] = bool(row.get("is_benchmark"))
     done = row["status"] == "succeeded"
-    result["video_url"] = f"/api/jobs/{row['id']}/video" if done else None
+    is_image = result["mode"] == IMAGE_MODE
+    result["output_type"] = "image" if is_image else "video"
+    result["image_url"] = f"/api/jobs/{row['id']}/image" if done and is_image else None
+    result["video_url"] = f"/api/jobs/{row['id']}/video" if done and not is_image else None
     result["download_url"] = f"/api/jobs/{row['id']}/download" if done else None
     result["metrics"] = json.loads(row["metrics"]) if row.get("metrics") else None
     return result

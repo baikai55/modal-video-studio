@@ -26,10 +26,10 @@ class Provider(Protocol):
 
 def validate_output_path(value: object) -> str:
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        raise ProviderError("生成服务返回了无效的视频文件路径")
+        raise ProviderError("生成服务返回了无效的输出文件路径")
     path = PurePosixPath(value)
-    if path.is_absolute() or ".." in path.parts or path.suffix.lower() != ".mp4":
-        raise ProviderError("生成服务返回了无效的视频文件路径")
+    if path.is_absolute() or ".." in path.parts or path.suffix.lower() not in {".mp4", ".png"}:
+        raise ProviderError("生成服务返回了无效的输出文件路径")
     return value
 
 
@@ -71,12 +71,12 @@ class ModalProvider:
         try:
             record = json.loads(b"".join(volume.read_file(f"{job_id}.json")))
         except (FileNotFoundError, modal.exception.NotFoundError):
-            raise ProviderError("输出卷中还没有这条任务的成片记录，请确认原任务已完成、文件仍保留。") from None
+            raise ProviderError("输出卷中还没有这条任务的作品记录，请确认原任务已完成、文件仍保留。") from None
         except (ValueError, UnicodeError):
-            raise ProviderError("输出卷中的成片记录无法读取") from None
+            raise ProviderError("输出卷中的作品记录无法读取") from None
         result = record.get("result") if isinstance(record, dict) else None
-        if not isinstance(result, dict) or result.get("output_path") != f"{job_id}.mp4":
-            raise ProviderError("输出卷中的成片记录与原任务不匹配")
+        if not isinstance(result, dict) or result.get("output_path") not in (f"{job_id}.mp4", f"{job_id}.png"):
+            raise ProviderError("输出卷中的作品记录与原任务不匹配")
         return result
 
     def download(self, output_path: str, target: Path, max_bytes: int) -> int:
@@ -89,7 +89,7 @@ class ModalProvider:
             for chunk in volume.read_file(safe_path):
                 total += len(chunk)
                 if total > max_bytes:
-                    raise ProviderError("生成的视频超过单文件大小限制，未保存到服务器")
+                    raise ProviderError("生成的文件超过单文件大小限制，未保存到服务器")
                 handle.write(chunk)
         return total
 
@@ -112,19 +112,19 @@ class ModalProvider:
 
 
 class OfflineProvider:
-    """Explicit development mode. It never manufactures a playable video."""
+    """Explicit development mode. It never manufactures generated media."""
 
     def configured(self) -> bool:
         return True
 
     def submit(self, payload: dict) -> str:
-        raise ProviderError("当前为离线测试模式，没有调用 GPU，也不会生成真实视频")
+        raise ProviderError("当前为离线测试模式，没有调用 GPU，也不会生成真实作品")
 
     def poll(self, call_id: str) -> dict | None:
         raise ProviderError("离线测试模式无法查询 Modal 任务")
 
     def saved_result(self, job_id: str) -> dict:
-        raise ProviderError("离线测试模式没有远端成片记录")
+        raise ProviderError("离线测试模式没有远端作品记录")
 
     def download(self, output_path: str, target: Path, max_bytes: int) -> int:
-        raise ProviderError("离线测试模式没有真实视频可下载")
+        raise ProviderError("离线测试模式没有真实作品可下载")

@@ -12,6 +12,7 @@ export function framesForDuration(seconds: number): number {
 }
 
 export const modes: { id: GenerationMode; label: string; description: string; example: string }[] = [
+  { id: 'text-image', label: '文生图', description: '使用 Z-Image 生成图片。完成后可在生成记录中选图，带入图生视频。', example: '一位二十五岁的中国女性，穿米白色针织衫，黑色长发自然披肩，站在午后窗边，神情放松。柔和的侧光照亮面部，肤质真实，背景简洁，半身人像摄影，暖色调。' },
   { id: 'text', label: '文生视频', description: '从文字开始，描述画面、动作、镜头和声音。', example: '雨后的江南街巷，灯笼始终亮着暖光。镜头平稳向石桥推进，两侧门柱逐渐移出画面，湿润石板映出灯光。伴随轻柔雨声与远处的流水声。' },
   { id: 'image', label: '首帧图生', description: '把图片作为视频第一帧，延续画面的动作。希望开场重新构图时，请选“图片参考”。', example: '从这张画面开始，镜头缓缓向前推进，近处物体向画面两侧移动，远处景物逐渐变大。保持照明稳定，主体自然运动，伴随轻柔环境声。' },
   { id: 'keyframes', label: '首尾帧', description: '分别给出起始和结束画面，描述中间的自然过渡。', example: '从起始画面自然过渡到结束画面。主体连贯地向前移动，镜头平稳跟随，动作速度均匀，照明保持稳定，配合场景中的自然环境声。' },
@@ -29,6 +30,7 @@ export function modeInfo(mode: GenerationMode) {
 }
 
 export function modelForMode(mode: GenerationMode) {
+  if (mode === 'text-image') return 'Z-Image';
   return `MiniMax H3 · ${isReferenceMode(mode) ? 'Ref2VA' : 'FL2VA'}`;
 }
 

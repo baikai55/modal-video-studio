@@ -77,7 +77,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
     }
   }
 
-  if (mode === 'text') return null;
+  if (mode === 'text' || mode === 'text-image') return null;
   const busy = disabled || pending !== null;
   const card = (target: Target, title: string, upload: Upload | null, tag?: string, multiple = false) => <MaterialCard
     key={typeof target === 'number' ? upload?.id || target : target}

@@ -21,7 +21,7 @@
 
 ## 工作台
 - `GET /api/status` → `{provider:"modal"|"fake", configured:boolean, model:string, gpu:string, max_concurrent:1, active_jobs:number, queued_jobs:number, output_bytes:number, message:string}`。configured 只表示后端所需配置存在，不代表 GPU 实测成功。任务数量为共享队列统计，output_bytes为当前身份可见作品的总大小。
-- `GET /api/presets` → `{presets:[{id:string,label:string,width:number,height:number,num_frames:number,fps:24,description:string}],model:string,workflows:[{id,label,modes:string[]}],gpus:string[],default_gpu:string}`。提供下表九档规格。预设num_frames为默认5秒对应的124帧；任务时长可填写5–15秒整数，实际帧数按17k+5向上对齐，例如10秒为243帧（约10.13秒）、15秒为362帧（约15.08秒）。
+- `GET /api/presets` → `{presets:[{id:string,label:string,width:number,height:number,num_frames:number,fps:24,description:string}],image_presets:Preset[],model:string,workflows:[{id,label,modes:string[]}],gpus:string[],default_gpu:string}`。presets 提供下表九档视频规格。预设num_frames为默认5秒对应的124帧，任务时长可填写5–15秒整数，实际帧数按17k+5向上对齐，例如10秒为243帧（约10.13秒）、15秒为362帧（约15.08秒）。image_presets 提供下述三档生图规格，每项字段与视频规格相同，num_frames/fps 均为1。
 
 | preset_id | 输出尺寸 |
 | --- | --- |
@@ -35,11 +35,17 @@
 | portrait-fullhd | 1080×1920 |
 | square | 768×768 |
 
+| 生图 preset_id | 输出尺寸 |
+| --- | --- |
+| image-square | 1024×1024 |
+| image-portrait | 768×1344 |
+| image-landscape | 1344×768 |
+
 1080p 档先按 H3 的 32 像素网格生成 1920×1088 或 1088×1920，编码前用已有 ImageCrop 节点居中裁去多出的 8 像素。任务保存与成片尺寸均为上表中的标准 1080p，音轨、帧数和帧率沿用原工作流。
 
 网页按横屏、竖屏、方形三个 Tab 展示规格，分别为四档、四档和一档；规格卡片为两列，方形单卡占满一行。所选规格决定当前 Tab，沿用作品参数时同步恢复方向。
 
-工作流：`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部生成方式；`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。网页显示全部已接入工作流，按当前生成方式和显卡禁用不适用项；仅支持参考模式的选项标注“需参考模式”，并显示已接入和当前可用数量。已有选择不适用时保留该选择并明确提示重新选择。
+H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16、30 步，仅支持 text-image，接受 L40S 或 H100。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
 
 网页选项名称后追加用户确认的质量/速度备注：原版为“质量较高 · 速度慢”，Sage INT8 与 Sage FP8 为“质量较高 · 速度中等”，两种四步 Turbo 为“质量较低 · 速度快”。不适用时把“需参考模式”并入同一括号。备注仅用于前端选择，不改变 API 标签、工作流 ID 或保存的任务参数；质量和速度为现有样片的相对描述，FP8 与 INT8 的具体快慢随显卡变化。
 
@@ -57,9 +63,11 @@
 - `GET /api/uploads/{id}`根据素材类型返回图片或MP4，均需登录，视频支持Range。返回错误不泄露探针原始日志、用户路径或凭据。
 
 ## 任务
-- `POST /api/jobs` JSON `{prompt:string,preset_id:string,duration_seconds?:integer,seed:number|null,input_id:string|null}` → Job，HTTP 201。preset_id 必须是上表九个 ID 之一。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames；历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
+- 视频任务通过 `POST /api/jobs` JSON `{prompt:string,preset_id:string,duration_seconds?:integer,seed:number|null,input_id:string|null}` 创建，返回 Job，HTTP 201。视频 preset_id 必须是上表九个视频 ID 之一。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames，历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
 
-新增可选字段：`mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（最多4张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
+新增可选字段包括 `mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"|"text-image"`、`end_input_id:string|null`、`reference_image_ids:string[]`（最多4张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
+
+生图提交 `{prompt,preset_id:"image-square"|"image-portrait"|"image-landscape",seed,mode:"text-image",workflow:"z-image",gpu}`。不传视频时长或素材字段，拒绝带入素材及非默认视频时长。任务保存在同一队列中，num_frames/fps 为1，输出类型由 mode 确定。
 
 每条任务还可指定`gpu:string`与`workflow:string`。省略时使用部署的默认显卡及`original`；显卡必须在`/api/presets`返回的gpus中，工作流须符合上面的模式/显卡限制，不支持的组合返回422。任务保存提交时选定的显卡与工作流，沿用参数会恢复这两个选择。
 
@@ -70,27 +78,31 @@
 | keyframes | input_id首图＋end_input_id尾图 | FL2VA |
 | reference | 1–4张reference_image_ids，可选1段reference_video_id | Ref2VA |
 | motion / edit | 1–4张reference_image_ids＋1段reference_video_id | Ref2VA |
+| text-image | 无素材，workflow 必须为 z-image | Z-Image |
 
 旧请求省略mode时按input_id推断image或text；不匹配的输入、类型错误、不存在或重复的素材ID拒绝提交。参考图顺序对应`<Picture 1>`至`<Picture 4>`，视频对应`<Video 1>`；提示词保持用户原文，不隐式改写。开启声音参考需有带音轨的视频，仅适用于reference/motion/edit；音轨标签为`<Audio 1>`。Job返回`reference_video_has_audio`供沿用参数时选择声音，返回mode及全部素材字段（参考图为数组），旧记录迁移不改变用量历史。
 - `GET /api/jobs?limit=30&before=...` 返回 `{jobs:Job[],next_cursor:string|null}`。第一页省略 before，下一页传入上次返回的游标。按创建时间和任务 ID 倒序，每次最多 100 条。朋友仅看到所属 Key 的记录。
 - `GET /api/jobs/{id}` → Job。
-- `POST /api/jobs/{id}/recover` 对有远端调用编号的失败任务返回 202 和 Job，状态为 `recovering`。单执行器按原任务 ID 从 Modal 输出卷读取记录和 MP4。历史任务同样适用。状态不符返回 409，跨身份返回 404。Job 的 `can_recover` 表示可以尝试取回，卷内是否有成片以实际读取为准。
+- `POST /api/jobs/{id}/recover` 对有远端调用编号的失败任务返回 202 和 Job，状态为 `recovering`。单执行器按原任务 ID 从 Modal 输出卷读取记录和对应 PNG 或 MP4。历史任务同样适用。状态不符返回 409，跨身份返回 404。Job 的 `can_recover` 表示可以尝试取回，卷内是否有结果文件以实际读取为准。
 - `POST /api/jobs/{id}/cancel` → Job。排队任务可取消，运行任务明确返回不支持即时取消，避免承诺停止计费。
 - `DELETE /api/jobs/{id}` → `{deleted:true}`，仅完成/失败/取消任务可删。
 - `GET /api/jobs/{id}/video` → 登录保护的视频（支持 Range）。
-- `GET /api/jobs/{id}/download` → 登录保护的附件 MP4。
+- `GET /api/jobs/{id}/image` → 登录保护的 PNG 图片。
+- `GET /api/jobs/{id}/download` → 登录保护的附件 PNG 或 MP4，文件类型与原任务一致。
+- `POST /api/jobs/{id}/use-as-input` → Upload，HTTP 201。仅允许访问已成功的生图作品，复制并规范为当前登录者拥有的独立图片素材，计入上传配额。返回后前端进入首帧图生表单，用户填写视频描述再提交。后续删除原生图作品不会删除这份素材。
 
 Job 字段：`id,owner_name,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics,gpu,workflow,workflow_label,is_benchmark`。owner_name为所属 Key 的当前备注，管理员作品为“管理员”。workflow_label为工作流的显示名称；is_benchmark标识已导入的实测对照，不能由任务创建请求指定。旧任务显卡从原用量台账补齐，工作流为original，原计价快照保留。
 status: queued / starting / running / recovering / succeeded / failed / cancelled。
 metrics 为 null 或 `{generation_seconds?:number,total_seconds?:number,output_bytes?:number,startup_seconds?:number,other_seconds?:number,is_cold_start?:boolean,container_id?:string}`，不得伪装成本实测。generation_seconds 包含模型加载；startup_seconds 仅为本次 ComfyUI 进程启动。
-输入种类由mode及素材字段决定；只有旧记录回退到input_id推断。video_url/download_url 未成功时为 null。
+Job 新增 `output_type:"image"|"video"` 和 `image_url:string|null`。成功的生图任务提供 image_url，video_url 为 null。成功的视频任务提供 video_url，image_url 为 null。两类成功任务均提供 download_url，未成功时三个 URL 均为 null。model 按模式返回 Z-Image 或原有 H3 模型名称。输入种类由 mode 及素材字段决定，旧记录按原有规则推断。
 
 ## Modal worker（由后端适配）
 
 App 默认名 `modal-video-studio`；Volume 默认名 `modal-video-studio-outputs`。
 Class `VideoWorker`，method `generate`：接收单个 dict，字段 `job_id,prompt,width,height,num_frames,fps,seed,image_base64?`。
 v2补充`mode`、`end_image_base64?`、`reference_images_base64?:string[]`、`reference_video_base64?:string`、`reference_video_use_audio?:boolean`，匹配上述六种模式。另支持显式`gpu`与`workflow`；后端按每条任务选择L40S或H100，沿用现有单执行器队列。旧无mode请求继续兼容。同一Worker按任务选择FL2VA或Ref2VA，Ref2VA使用`ref_image_size="match"`；默认官方20步基础分支，只有显式选择Turbo才使用固定四步LoRA。GPU再次验证上传素材与本地规范视频，拒绝文件路径和URL输入。
-完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number},resource_usage?:object}`；output_path 为输出 Volume 内的相对 `.mp4` 路径。
+生图调用同一个 `VideoWorker.generate`，字段为 `job_id,prompt,width,height,seed,mode:"text-image",workflow:"z-image",gpu?`。参数再次校验，生成 PNG。切换 Z-Image 与 H3 时，在同一容器停止旧 ComfyUI 进程并启动所需模型。
+完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number},resource_usage?:object}`，output_path 为输出 Volume 内的 `{job_id}.png` 或 `{job_id}.mp4`。
 认证使用 `MODAL_TOKEN_ID`/`MODAL_TOKEN_SECRET`。当前 H3 公开权重无需 HF 凭据；如使用受限权重则通过 Modal Secret 提供。初次模型缓存用不占 GPU 的独立函数完成。
 后端保存 `function_call.object_id`，使用 `modal.FunctionCall.from_id(...).get(timeout=0)` 查询，`modal.Volume.from_name(...).read_file(output_path)` 拉取文件。
 GPU：默认L40S、4物理核CPU、64GiB系统内存；H100任务通过`with_options(gpu="H100!")`选择，CPU/内存取网站配置。默认部署变量`MODAL_GPU_TYPE`仍只接受L40S或A100-80GB，须与网站默认显卡一致。`resource_usage`为诊断采样，保存在Modal结果/日志中，网站不将其当作计费量；CPU为Linux逻辑CPU等效，内存含缓存，均非官方账单。默认类配置`min_containers=0`、`max_containers=1`、`scaledown_window=5`；网站单执行器依次派发，失败不自动重试。

@@ -4,9 +4,11 @@ import json
 import re
 from typing import Literal
 
-GenerationMode = Literal["text", "image", "keyframes", "reference", "motion", "edit"]
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODEL
+
+GenerationMode = Literal["text", "image", "keyframes", "reference", "motion", "edit", "text-image"]
 REFERENCE_MODES = {"reference", "motion", "edit"}
-MODES = {"text", "image", "keyframes", *REFERENCE_MODES}
+MODES = {"text", "image", "keyframes", IMAGE_MODE, *REFERENCE_MODES}
 MAX_REFERENCE_IMAGES = 4
 UPLOAD_ID = re.compile(r"^[a-f0-9]{32}$")
 MIN_DURATION_SECONDS = 5
@@ -23,6 +25,8 @@ def frames_for_duration(seconds: int) -> int:
 
 
 def model_for_mode(mode: str) -> str:
+    if mode == IMAGE_MODE:
+        return IMAGE_MODEL
     return "MiniMax H3 Ref2VA" if mode in REFERENCE_MODES else "MiniMax H3 FL2VA"
 
 
@@ -48,7 +52,7 @@ def validate_selection(mode: str, input_id: str | None, end_input_id: str | None
         raise ValueError("同一任务不能重复选择相同素材")
     if mode not in MODES or len(references) > MAX_REFERENCE_IMAGES:
         raise ValueError("生成方式或参考图片数量无效")
-    if mode == "text":
+    if mode in {"text", IMAGE_MODE}:
         valid = not ids
     elif mode == "image":
         valid = bool(input_id) and not end_input_id and not references and not video_id

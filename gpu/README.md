@@ -1,6 +1,8 @@
-# H3 Modal worker
+# H3 / Z-Image Modal worker
 
 默认使用 **MiniMax H3 基础 FL2VA / Ref2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生、单张首帧图生和首尾帧使用官方 `MiniMaxH3ImageToVideo`；多图参考、动作迁移和视频编辑使用官方 `MiniMaxH3ReferenceToVideo`。输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
+
+文生图使用通义开源 **Z-Image 基础版 BF16**，固定 30 步、CFG 4、`res_multistep` / `simple`、AuraFlow shift 3，负向描述为空。使用现有 ComfyUI 内置节点，提示词原样传入。提供 1024×1024、768×1344、1344×768 三档，每条生成一张 PNG。人物审美依据官方模型定位选型，真实生成、部署及显卡实测范围见 `docs/STATE.md`。[官方模型说明](https://huggingface.co/Tongyi-MAI/Z-Image) · [ComfyUI 官方工作流](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image.json)
 
 六种生成模式与可选原声参考已实现并上线。首尾帧、Ref2VA 两图＋视频＋配对声音各完成一条 768×512 真实 GPU 预览验收。2026-12-02追加L40S、H100各五种Ref2VA工作流的1344×768、243帧对照；声音相似度、每种参考模式的独立质量评估、新增竖屏/方形/1080p及15秒生成尚未验收。验收素材、成片观察及边界见 `docs/STATE.md`。
 
@@ -122,13 +124,30 @@ $env:MODAL_GPU_MEMORY_MIB = '65536'
 
 GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回输出 Volume 相对路径和测量指标。输入图片通过 base64 传递，经解码、EXIF 转向和 RGB 标准化；最长边超过 2048 时等比缩小，不支持 URL/文件路径输入。
 
+## Z-Image 模型缓存
+
+在 Modal CPU 函数准备生图权重，Oracle 仅保存网站数据和结果。文件来自公开 `Comfy-Org/z_image`，固定 revision `94d47a468ec820d29a5dc09d4642539d76d49542`，包括以下三项。
+
+- `split_files/diffusion_models/z_image_bf16.safetensors`
+- `split_files/text_encoders/qwen_3_4b.safetensors`
+- `split_files/vae/ae.safetensors`
+
+```powershell
+# CPU 下载并校验 Z-Image 文件，保存在现有模型 Volume。
+.\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_image_models
+```
+
+生图使用 `mode="text-image"`、`workflow="z-image"`。该工作流接受 L40S 或 H100，不需要 SageAttention。它与 H3 共用现有 `VideoWorker` 和单执行器队列，切换模型时停止旧 ComfyUI 进程，再启动新进程。模型加载、排队及启动时间按真实任务记录。2026-12-09已完成一张L40S竖屏人像，工作流含权重加载36.588秒，worker方法60.120秒，H100及其余两档生图尚未实测。完整测量条件和费用口径见 `docs/STATE.md`。
+
+生图链路没有额外关键词审核。官方资料未保证模型完全无审查，模型对具体内容的表现须以实际结果为准。
+
 ## 按任务选择显卡与加速工作流
 
 网站当前提供L40S和H100。默认部署仍为L40S，H100任务由后端通过`VideoWorker.with_options(gpu="H100!", cpu=4, memory=65536)`选择，CPU/内存实际取网站配置。`MODAL_GPU_TYPE`仍只接受L40S或A100-80GB；不要把H100填入此部署变量。任务按网站单执行器依次提交。
 
 `original`使用INT8/PyTorch/20步；`sage-int8`使用INT8/SageAttention/20步，两者支持全部六种模式。`sage-fp8`使用FP8/SageAttention/20步，`turbo-int8`和`turbo-fp8`使用对应精度、SageAttention及四步Turbo；后三种只支持reference/motion/edit。切换模型或工作流时重启同一worker内的ComfyUI进程。
 
-启用加速选项需复用工作区中已有、与本项目固定ComfyUI/Torch版本匹配且已编译SageAttention的镜像。当前仓库通过镜像ID使用该环境，不包含SageAttention镜像的构建脚本。网站`.env`与Modal部署进程均须设置相同的`MODAL_SAGE_IMAGE_ID`；Modal CLI不会自动读取网站`.env`。未配置时网站仅显示原版，GPU也会拒绝加速请求。
+启用 H3 加速选项需复用工作区中已有、与本项目固定ComfyUI/Torch版本匹配且已编译SageAttention的镜像。当前仓库通过镜像ID使用该环境，不包含SageAttention镜像的构建脚本。网站`.env`与Modal部署进程均须设置相同的`MODAL_SAGE_IMAGE_ID`，Modal CLI不会自动读取网站`.env`。未配置时 H3 仅显示原版，GPU也会拒绝 H3 加速请求，Z-Image 独立提供。
 
 ```powershell
 # 填写自己工作区已有的镜像 ID，然后重新部署定义。
@@ -142,7 +161,7 @@ FP8文件为`diffusion_models/minimax_h3_ref2va_pruned_fp8_scaled.safetensors`�
 
 ## 生成模式与参考输入
 
-所有模式共用 `job_id`、`prompt`、`width`、`height`、`num_frames`、`fps`、`seed`。`mode` 与媒体字段如下；旧请求未提供 `mode` 时，按是否存在 `image_base64` 推断为 `image` 或 `text`。
+六种视频模式共用 `job_id`、`prompt`、`width`、`height`、`num_frames`、`fps`、`seed`。`mode` 与媒体字段如下，旧请求未提供 `mode` 时，按是否存在 `image_base64` 推断为 `image` 或 `text`。生图字段另见上节和 `docs/API.md`。
 
 | mode | 媒体字段 | 模型 |
 |---|---|---|
@@ -211,9 +230,9 @@ Modal 的 CPU 请求按物理核计算，是最低保证量；默认软限制为
 - 不自动重试生成。请求等待超时或 ComfyUI 异常会终止本容器 ComfyUI 子进程，以免调用端失败后仍隐藏生成。
 - 已完成任务相同 ID/参数可取回原结果；指纹包含模式、全部图片、视频及声音参考开关，同 ID 改参数会拒绝。兼容旧 T2V/I2V 请求后来新增推断模式与默认关闭的声音开关。不是跨服务的永久 exactly-once 保证。
 - 无论成功失败，临时首图、尾图、多参考图、参考视频和未完成的转封装文件都会清理；HTTP 超时会停止 Comfy 进程，不隐藏重试。
-- `startup_seconds` 只测 ComfyUI 进程启动，不含权重加载；`generation_seconds` 从提交 Comfy graph 到得到实际 MP4，包含模型首次加载；`total_seconds` 从 worker method 开始到完成本地处理，另包括 ComfyUI 初始化。**这些计时不包括 Modal 排队、镜像拉取，也不是账单时间/费用。**
+- `startup_seconds` 只测 ComfyUI 进程启动，不含权重加载。`generation_seconds` 从提交 Comfy graph 到得到实际 PNG 或 MP4，包含模型首次加载。`total_seconds` 从 worker method 开始到完成本地处理，另包括 ComfyUI 初始化。这些计时不包括 Modal 排队和镜像拉取，实际计费仍以官方账单为准。
 - ComfyUI 只监听 `127.0.0.1:8188`，使用 `--offline`。浏览器/公网不能直接接触 ComfyUI。
-- 结果写入独立输出 Volume 并 commit 后返回。站点后端取回 MP4；其删除操作是否同步删除远端 Volume 需另行管理，不应误以为本地删除自动清空远端。
+- 结果写入独立输出 Volume 并 commit 后返回，站点后端取回 PNG 或 MP4。远端 Volume 文件清理由已有维护流程另行管理。
 
 ## 验证
 

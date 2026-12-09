@@ -10,6 +10,8 @@ from datetime import datetime
 from pathlib import Path
 
 from filelock import FileLock, Timeout
+from PIL import Image, UnidentifiedImageError
+from gpu.image_workflow import IMAGE_MODE, IMAGE_WORKFLOW
 
 from .config import Settings
 from .database import Database, now
@@ -82,18 +84,19 @@ class JobWorker:
             rows = connection.execute("SELECT metrics FROM jobs WHERE status='succeeded'").fetchall()
         used = sum(int(json.loads(row["metrics"] or "{}").get("output_bytes", 0)) for row in rows)
         if used >= self.settings.max_storage_bytes:
-            raise ProviderError("视频存储空间已达到上限，请先删除不需要的历史视频")
+            raise ProviderError("作品存储空间已达到上限，请先删除不需要的历史作品")
         if shutil.disk_usage(self.settings.data_dir).free < self.settings.min_free_disk_bytes + self.settings.max_output_bytes:
             raise ProviderError("服务器可用磁盘不足，请先清理空间后再生成")
 
     def payload(self, job: dict) -> dict:
-        result = {key: job[key] for key in ("prompt", "width", "height", "num_frames", "fps", "seed")}
+        mode = job.get("mode") or ("image" if job.get("input_id") else "text")
+        fields = ("prompt", "width", "height", "seed") if mode == IMAGE_MODE else ("prompt", "width", "height", "num_frames", "fps", "seed")
+        result = {key: job[key] for key in fields}
         result["job_id"] = job["id"]
         if job.get("workflow", "original") != "original":
             result["workflow"] = job["workflow"]
         if job.get("gpu"):
             result["gpu"] = job["gpu"]
-        mode = job.get("mode") or ("image" if job.get("input_id") else "text")
         references = reference_ids(job)
         try:
             validate_selection(mode, job.get("input_id"), job.get("end_input_id"), references, job.get("reference_video_id"))
@@ -101,6 +104,10 @@ class JobWorker:
             raise ProviderError("任务的生成方式与素材不匹配，请重新创建任务") from None
         result["mode"] = mode
         use_audio = bool(job.get("reference_video_use_audio", False))
+        if mode == IMAGE_MODE:
+            if job.get("workflow") != IMAGE_WORKFLOW or use_audio:
+                raise ProviderError("文生图任务的工作流或素材不匹配，请重新创建任务")
+            return result
         if use_audio and (mode not in REFERENCE_MODES or not job.get("reference_video_id")):
             raise ProviderError("原声参考需要含声音的参考视频，请重新创建任务")
         result["reference_video_use_audio"] = use_audio
@@ -185,7 +192,7 @@ class JobWorker:
                         raise
                     except Exception as exc:
                         logger.warning("Result transfer failed for job %s (%s)", job["id"], type(exc).__name__)
-                        raise ProviderError("生成服务已返回结果，网站取回成片失败。可在作品详情中重新取回。") from None
+                        raise ProviderError("生成服务已返回结果，网站取回作品失败。可在作品详情中重新取回。") from None
                     return
                 started = datetime.fromisoformat(job["started_at"]).timestamp()
                 if time.time() - started > self.settings.job_timeout_seconds + 300:
@@ -197,7 +204,7 @@ class JobWorker:
             logger.error("Job %s failed (%s)", job["id"], type(exc).__name__)
             self.db.update_job(
                 job["id"], status="failed", completed_at=now(),
-                error=("成片取回失败，请检查输出卷文件和网站连接后重新取回。" if job["status"] == "recovering"
+                error=("作品取回失败，请检查输出卷文件和网站连接后重新取回。" if job["status"] == "recovering"
                        else "任务处理失败，未自动重新生成。请查看服务状态与 Modal 任务记录。"),
             )
 
@@ -205,33 +212,46 @@ class JobWorker:
         if not isinstance(result, dict):
             raise ProviderError("生成服务返回格式不正确")
         output_path = validate_output_path(result.get("output_path"))
+        is_image = job.get("mode") == IMAGE_MODE
+        suffix = ".png" if is_image else ".mp4"
+        if Path(output_path).suffix.lower() != suffix or (is_image and output_path != f"{job['id']}.png"):
+            raise ProviderError("生成服务返回的文件与任务类型不匹配")
         self.check_storage()
         output_dir = self.settings.data_dir / "outputs"
         output_dir.mkdir(parents=True, exist_ok=True)
-        target = output_dir / f"{job['id']}.mp4"
+        target = output_dir / f"{job['id']}{suffix}"
         temporary = output_dir / f"{job['id']}.part"
         temporary.unlink(missing_ok=True)
         try:
             self.provider.download(output_path, temporary, self.settings.max_output_bytes)
             size = temporary.stat().st_size
             if size < 12 or size > self.settings.max_output_bytes:
-                raise ProviderError("生成的视频文件为空或超过大小限制")
-            with temporary.open("rb") as video:
-                if b"ftyp" not in video.read(64):
-                    raise ProviderError("生成服务返回的文件不是有效的 MP4")
+                raise ProviderError("生成的文件为空或超过大小限制")
+            if is_image:
+                try:
+                    with Image.open(temporary) as image:
+                        if image.format != "PNG" or image.size != (job["width"], job["height"]) or getattr(image, "n_frames", 1) != 1:
+                            raise ProviderError("生成服务返回的图片格式或尺寸与任务不匹配")
+                        image.load()
+                except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+                    raise ProviderError("生成服务返回的文件不是有效的 PNG") from None
+            else:
+                with temporary.open("rb") as video:
+                    if b"ftyp" not in video.read(64):
+                        raise ProviderError("生成服务返回的文件不是有效的 MP4")
             with self.db.connection() as connection:
                 existing = connection.execute("SELECT metrics FROM jobs WHERE status='succeeded'").fetchall()
             used = sum(int(json.loads(row["metrics"] or "{}").get("output_bytes", 0)) for row in existing)
             if used + size > self.settings.max_storage_bytes:
-                raise ProviderError("生成后的视频超过总存储上限，文件仍可在 Modal 输出卷检查")
+                raise ProviderError("生成后的作品超过总存储上限，文件仍可在 Modal 输出卷检查")
             metrics = clean_metrics(result.get("metrics"))
             reported_size = metrics.get("output_bytes")
             if reported_size is not None and reported_size != size:
-                raise ProviderError("成片未完整取回，请重新取回原任务的成片")
+                raise ProviderError("作品未完整取回，请重新取回原任务的结果")
             metrics["output_bytes"] = size
             temporary.replace(target)
             self.db.update_job(
-                job["id"], status="succeeded", completed_at=now(), output_path=f"outputs/{job['id']}.mp4",
+                job["id"], status="succeeded", completed_at=now(), output_path=f"outputs/{job['id']}{suffix}",
                 metrics=json.dumps(metrics), error=None,
             )
         finally:

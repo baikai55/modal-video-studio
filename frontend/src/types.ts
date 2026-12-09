@@ -1,5 +1,5 @@
 export type JobStatus = 'queued' | 'starting' | 'running' | 'recovering' | 'succeeded' | 'failed' | 'cancelled';
-export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit';
+export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit' | 'text-image';
 export interface WorkflowOption { id: string; label: string; modes: GenerationMode[]; }
 export interface SessionIdentity { role: 'admin' | 'guest'; name: string; }
 export type SessionResponse = { authenticated: false } | ({ authenticated: true } & SessionIdentity);
@@ -35,6 +35,8 @@ export interface Job {
   fps: number;
   error: string | null;
   can_recover: boolean;
+  output_type: 'image' | 'video';
+  image_url: string | null;
   video_url: string | null;
   download_url: string | null;
   metrics: {

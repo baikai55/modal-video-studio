@@ -23,6 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
+from gpu.image_workflow import IMAGE_MODE, IMAGE_PRESETS, IMAGE_WORKFLOW
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -94,7 +95,7 @@ class ShareKeyPatchBody(BaseModel):
 class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=2000)
-    preset_id: Literal["preview", "standard", "hd", "fullhd", "portrait-preview", "portrait-standard", "portrait-hd", "portrait-fullhd", "square"]
+    preset_id: Literal["preview", "standard", "hd", "fullhd", "portrait-preview", "portrait-standard", "portrait-hd", "portrait-fullhd", "square", "image-square", "image-portrait", "image-landscape"]
     workflow: str = ORIGINAL
     gpu: str | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)] = DEFAULT_DURATION_SECONDS
@@ -111,6 +112,11 @@ class JobBody(BaseModel):
         self.mode = self.mode or ("image" if self.input_id else "text")
         validate_workflow(self.workflow, self.mode)
         validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id)
+        presets = IMAGE_PRESETS if self.mode == IMAGE_MODE else PRESETS
+        if not any(preset["id"] == self.preset_id for preset in presets):
+            raise ValueError("生成规格与生成方式不匹配，请重新选择")
+        if self.mode == IMAGE_MODE and self.duration_seconds != DEFAULT_DURATION_SECONDS:
+            raise ValueError("文生图不支持视频时长")
         if self.reference_video_use_audio and (self.mode not in REFERENCE_MODES or not self.reference_video_id):
             raise ValueError("原声参考需要选择含声音的参考视频")
         return self
@@ -120,7 +126,7 @@ class JobBody(BaseModel):
     def nonempty_prompt(cls, value: str) -> str:
         value = value.strip()
         if not value:
-            raise ValueError("请输入视频描述")
+            raise ValueError("请输入画面描述")
         return value
 
 
@@ -400,7 +406,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                                          (identity["role"] == "admin", identity["share_key_id"])).fetchall()
         configured = provider.configured()
         if settings.provider == "fake":
-            message = "离线测试模式：没有调用 GPU，不会生成真实视频。"
+            message = "离线测试模式：没有调用 GPU，不会生成真实作品。"
         elif not configured:
             message = "等待配置 Modal 凭据和部署 GPU 服务，当前不能提交生成。"
         else:
@@ -416,10 +422,17 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
 
     @app.get("/api/presets", dependencies=auth)
     def presets():
-        workflows = [{"id": key, "label": label,
-                      "modes": sorted(REFERENCE_MODES) if key in REFERENCE_WORKFLOWS else ALL_MODES}
-                     for key, label in WORKFLOWS.items() if key == ORIGINAL or settings.sage_image_id]
-        return {"presets": PRESETS, "model": settings.model, "workflows": workflows,
+        workflows = []
+        for key, label in WORKFLOWS.items():
+            if key not in {ORIGINAL, IMAGE_WORKFLOW} and not settings.sage_image_id:
+                continue
+            modes = [mode for mode in ALL_MODES if mode != IMAGE_MODE]
+            if key == IMAGE_WORKFLOW:
+                modes = [IMAGE_MODE]
+            elif key in REFERENCE_WORKFLOWS:
+                modes = sorted(REFERENCE_MODES)
+            workflows.append({"id": key, "label": label, "modes": modes})
+        return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "model": settings.model, "workflows": workflows,
                 "gpus": settings.selectable_gpus, "default_gpu": settings.gpu}
 
     @app.get("/api/usage", dependencies=admin)
@@ -562,11 +575,15 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     def create_job(body: JobBody, identity: dict = Depends(require_auth)):
         if not provider.configured():
             raise HTTPException(503, "Modal 尚未配置，暂时不能提交生成")
-        preset = next(preset for preset in PRESETS if preset["id"] == body.preset_id)
+        is_image = body.mode == IMAGE_MODE
+        presets = IMAGE_PRESETS if is_image else PRESETS
+        preset = next(preset for preset in presets if preset["id"] == body.preset_id)
         gpu = settings.gpu if body.gpu is None else body.gpu
         if gpu not in settings.selectable_gpus:
             raise HTTPException(422, "请选择可用显卡")
-        if body.workflow != ORIGINAL and (not settings.sage_image_id or gpu not in {"L40S", "H100"}):
+        if is_image and gpu not in {"L40S", "H100"}:
+            raise HTTPException(422, "文生图仅支持 L40S 或 H100")
+        if body.workflow not in {ORIGINAL, IMAGE_WORKFLOW} and (not settings.sage_image_id or gpu not in {"L40S", "H100"}):
             raise HTTPException(422, "该加速工作流需要已部署 SageAttention 的 L40S 或 H100")
         job_id = uuid.uuid4().hex
         seed = body.seed if body.seed is not None else secrets.randbelow(2147483648)
@@ -589,7 +606,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                 mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id,workflow,gpu)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, "queued", body.prompt, body.preset_id, seed, body.input_id, now(),
-                 preset["width"], preset["height"], frames_for_duration(body.duration_seconds), preset["fps"], body.mode,
+                 preset["width"], preset["height"], 1 if is_image else frames_for_duration(body.duration_seconds), preset["fps"], body.mode,
                  body.end_input_id, json.dumps(body.reference_image_ids), body.reference_video_id, int(body.reference_video_use_audio),
                  identity["share_key_id"], body.workflow, gpu),
             )
@@ -643,7 +660,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             if row["status"] != "failed" or not row["call_id"]:
                 raise HTTPException(409, "仅可取回已派发且标为失败的原任务")
             if not provider.configured():
-                raise HTTPException(503, "Modal 尚未配置，暂时无法取回成片")
+                raise HTTPException(503, "Modal 尚未配置，暂时无法取回作品")
             connection.execute("UPDATE jobs SET status='recovering',completed_at=NULL,error=NULL WHERE id=?", (job_id,))
             database.record_usage(connection, connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         return public_job(get_job_or_404(job_id, identity))
@@ -690,22 +707,42 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             path.unlink(missing_ok=True)
         return {"deleted": True}
 
-    def video_file(job_id: str, identity: dict) -> Path:
+    def output_file(job_id: str, identity: dict, *, image: bool) -> Path:
         row = get_job_or_404(job_id, identity)
+        if (row["mode"] == IMAGE_MODE) != image:
+            raise HTTPException(404, "未找到该类型的作品")
         if row["status"] != "succeeded" or not row["output_path"]:
-            raise HTTPException(409, "视频尚未生成完成")
+            raise HTTPException(409, "作品尚未生成完成")
         path = safe_file(settings.data_dir, row["output_path"])
         if not path.is_file():
-            raise HTTPException(404, "视频文件已不存在")
+            raise HTTPException(404, "作品文件已不存在")
         return path
 
     @app.get("/api/jobs/{job_id}/video", dependencies=auth)
     def play_video(job_id: str, identity: dict = Depends(require_auth)):
-        return FileResponse(video_file(job_id, identity), media_type="video/mp4", content_disposition_type="inline")
+        return FileResponse(output_file(job_id, identity, image=False), media_type="video/mp4", content_disposition_type="inline")
+
+    @app.get("/api/jobs/{job_id}/image", dependencies=auth)
+    def view_image(job_id: str, identity: dict = Depends(require_auth)):
+        return FileResponse(output_file(job_id, identity, image=True), media_type="image/png", content_disposition_type="inline")
+
+    @app.post("/api/jobs/{job_id}/use-as-input", dependencies=auth, status_code=201)
+    def use_as_input(job_id: str, identity: dict = Depends(require_auth)):
+        path = output_file(job_id, identity, image=True)
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            raise HTTPException(404, "作品文件已不存在") from None
+        normalized, width, height = normalize_image(raw)
+        return save_upload(normalized, width, height, share_key_id=identity["share_key_id"])
 
     @app.get("/api/jobs/{job_id}/download", dependencies=auth)
     def download_video(job_id: str, identity: dict = Depends(require_auth)):
-        return FileResponse(video_file(job_id, identity), media_type="video/mp4", filename=f"h3-{job_id[:8]}.mp4")
+        row = get_job_or_404(job_id, identity)
+        is_image = row["mode"] == IMAGE_MODE
+        return FileResponse(output_file(job_id, identity, image=is_image),
+                            media_type="image/png" if is_image else "video/mp4",
+                            filename=f"z-image-{job_id[:8]}.png" if is_image else f"h3-{job_id[:8]}.mp4")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def frontend(full_path: str):

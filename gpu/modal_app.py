@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import hashlib
+import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +21,8 @@ from pathlib import Path
 
 import modal
 
-from gpu.models import accelerated_weights, check_model_cache, prepare_model_cache
+from gpu.models import accelerated_weights, check_model_cache, prepare_model_cache, image_weights
+from gpu.image_workflow import IMAGE_MODE, build_image_workflow, find_image_output, validate_image_payload
 from gpu.options import ORIGINAL
 from gpu.resources import ContainerResourceSampler, WorkerResources, WorkerRuntime
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
@@ -96,6 +98,15 @@ def model_status(profile: str = "base") -> dict:
         return {"ready": True, "profile": profile, "comfy_commit": COMFY_COMMIT, "files": list(manifest["files"].values())}
     except (RuntimeError, ValueError, OSError) as exc:
         return {"ready": False, "profile": profile, "detail": str(exc)}
+
+
+@app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
+def prepare_image_models() -> dict:
+    """Prepare the pinned Z-Image weights on Modal CPU, with no GPU allocation."""
+    weights.reload()
+    status = image_weights(Path(WEIGHTS), prepare=True)
+    weights.commit()
+    return status
 
 
 def _request(path: str, body: dict | None = None, timeout: float = 10) -> dict:
@@ -186,19 +197,24 @@ class VideoWorker:
     def generate(self, payload: dict) -> dict:
         started = time.perf_counter()
         method_deadline = time.monotonic() + REQUEST_TIMEOUT
-        request = validate_payload(payload, PROFILE)
-        profile = task_profile(request, PROFILE)
+        is_image = isinstance(payload, dict) and payload.get("mode") == IMAGE_MODE
+        request = validate_image_payload(payload) if is_image else validate_payload(payload, PROFILE)
+        profile = "z-image" if is_image else task_profile(request, PROFILE)
         workflow = request.get("workflow", ORIGINAL)
         gpu = request.get("gpu", RESOURCES.gpu)
-        if workflow != ORIGINAL and (not sage_image_id or gpu not in {"L40S", "H100"}):
+        if is_image and gpu not in {"L40S", "H100"}:
+            raise ValueError("生图仅支持 L40S 或 H100")
+        accelerated = not is_image and workflow != ORIGINAL
+        if accelerated and (not sage_image_id or gpu not in {"L40S", "H100"}):
             raise ValueError("加速工作流需要 SageAttention 镜像和支持的显卡")
         # Preserve the original no-mode base/fast fingerprint. New requests
         # include their explicit mode and every image/video in the request.
         fingerprint = hashlib.sha256(json.dumps({"profile": PROFILE, "request": request}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        output_path = Path(OUTPUTS) / f"{request['job_id']}.mp4"
+        extension = ".png" if is_image else ".mp4"
+        output_path = Path(OUTPUTS) / f"{request['job_id']}{extension}"
         record_path = Path(OUTPUTS) / f"{request['job_id']}.json"
         # Never silently rerun a completed billable request with the same ID.
-        if output_path.exists() and record_path.exists():
+        if record_path.exists():
             record = json.loads(record_path.read_text())
             fingerprints = {fingerprint}
             if workflow == ORIGINAL and "gpu" not in request and payload_mode(request) in {"text", "image"} and not request.get("reference_video_use_audio", False):
@@ -211,9 +227,13 @@ class VideoWorker:
                 fingerprints.add(hashlib.sha256(json.dumps({"profile": PROFILE, "request": legacy}, ensure_ascii=False, sort_keys=True).encode()).hexdigest())
             if record.get("fingerprint") not in fingerprints:
                 raise ValueError("相同任务编号不能用于不同的生成参数")
+            if record.get("result", {}).get("output_path") != output_path.name or not output_path.is_file():
+                raise RuntimeError("原任务的输出文件缺失或记录不匹配，未重新生成")
             return record["result"]
+        if any((Path(OUTPUTS) / f"{request['job_id']}{suffix}").exists() for suffix in (".mp4", ".png")):
+            raise RuntimeError("原任务已有输出但记录缺失，未重新生成")
         input_paths = []
-        temporary = output_path.with_suffix(".partial.mp4")
+        temporary = output_path.with_suffix(".partial" + extension)
         prompt_id = None
         startup_seconds = 0.0
         is_cold_start = False
@@ -243,8 +263,11 @@ class VideoWorker:
                 video_path.write_bytes(decode_video(request["reference_video_base64"]))
                 validate_video_file(video_path, use_audio=request.get("reference_video_use_audio", False))
                 video_name = video_path.name
-            graph = build_workflow(request, PROFILE, image_name, end_image_name=end_image_name,
-                                   reference_image_names=reference_names, reference_video_name=video_name)
+            if is_image:
+                graph = build_image_workflow(request)
+            else:
+                graph = build_workflow(request, PROFILE, image_name, end_image_name=end_image_name,
+                                       reference_image_names=reference_names, reference_video_name=video_name)
             if self.process is not None and self.active_profile != (profile, workflow):
                 # The two large transformers must not remain resident together.
                 # Switch inside this same single GPU container, between jobs.
@@ -255,10 +278,13 @@ class VideoWorker:
             needs_start = self.process is None or self.process.poll() is not None
             if needs_start:
                 weights.reload()
-            check_model_cache(Path(WEIGHTS), profile)
-            if workflow != ORIGINAL:
+            if is_image:
+                image_weights(Path(WEIGHTS))
+            else:
+                check_model_cache(Path(WEIGHTS), profile)
+            if accelerated:
                 accelerated_weights(Path(WEIGHTS), workflow)
-            self.sage = workflow != ORIGINAL
+            self.sage = accelerated
             if needs_start:
                 startup_seconds = self._start()
                 is_cold_start = True
@@ -282,24 +308,33 @@ class VideoWorker:
                     raise RuntimeError("ComfyUI 进程退出，生成失败")
                 history = _request("/history/" + prompt_id)
                 try:
-                    produced = find_video_output(history, prompt_id, Path(LOCAL_OUTPUT), request["job_id"])
+                    find_output = find_image_output if is_image else find_video_output
+                    produced = find_output(history, prompt_id, Path(LOCAL_OUTPUT), request["job_id"])
                     break
                 except LookupError:
                     time.sleep(2)
             else:
-                raise RuntimeError("视频生成超时；已停止进程，不会自动重试")
+                raise RuntimeError("生成超时；已停止进程，不会自动重试")
             elapsed = time.perf_counter() - generation_started
             # Validate real output metadata, then remux for browser seeking without
             # another video encode. All arguments are fixed or locally generated paths.
-            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,nb_frames,avg_frame_rate", "-of", "json", str(produced)], check=True, capture_output=True, text=True, timeout=30)
-            streams = json.loads(probe.stdout).get("streams", [])
-            if not streams or (streams[0].get("width"), streams[0].get("height")) != (request["width"], request["height"]):
-                raise RuntimeError("生成的视频尺寸与任务不符")
-            if int(streams[0].get("nb_frames", 0)) != request["num_frames"] or Fraction(streams[0].get("avg_frame_rate", "0/1")) != request["fps"]:
-                raise RuntimeError("生成的视频帧数或帧率与任务不符")
-            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(produced), "-map", "0", "-c", "copy", "-movflags", "+faststart", str(temporary)], check=True, timeout=120)
+            if is_image:
+                from PIL import Image
+                with Image.open(produced) as image:
+                    if image.format != "PNG" or image.size != (request["width"], request["height"]):
+                        raise RuntimeError("生成的图片格式或尺寸与任务不符")
+                    image.verify()
+                shutil.copyfile(produced, temporary)
+            else:
+                probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,nb_frames,avg_frame_rate", "-of", "json", str(produced)], check=True, capture_output=True, text=True, timeout=30)
+                streams = json.loads(probe.stdout).get("streams", [])
+                if not streams or (streams[0].get("width"), streams[0].get("height")) != (request["width"], request["height"]):
+                    raise RuntimeError("生成的视频尺寸与任务不符")
+                if int(streams[0].get("nb_frames", 0)) != request["num_frames"] or Fraction(streams[0].get("avg_frame_rate", "0/1")) != request["fps"]:
+                    raise RuntimeError("生成的视频帧数或帧率与任务不符")
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(produced), "-map", "0", "-c", "copy", "-movflags", "+faststart", str(temporary)], check=True, timeout=120)
             if temporary.stat().st_size < 1024:
-                raise RuntimeError("生成的视频文件为空或不完整")
+                raise RuntimeError("生成的作品文件为空或不完整")
             temporary.replace(output_path)
             total_seconds = round(time.perf_counter() - started, 3)
             generation_seconds = round(elapsed, 3)
@@ -342,7 +377,7 @@ class VideoWorker:
                 input_path.unlink(missing_ok=True)
             temporary.unlink(missing_ok=True)
             job_folder = Path(LOCAL_OUTPUT) / "studio"
-            for file in job_folder.glob(f"{request['job_id']}_*.mp4"):
+            for file in job_folder.glob(f"{request['job_id']}_*{extension}"):
                 file.unlink(missing_ok=True)
             if prompt_id and self.process is not None:
                 try:

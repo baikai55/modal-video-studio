@@ -11,6 +11,12 @@ from gpu.workflow import COMFY_COMMIT, FP8_MODEL, TURBO_LORA, model_files
 from gpu.options import FP8, TURBO
 
 MANIFEST = "model-manifest.json"
+IMAGE_REVISION = "94d47a468ec820d29a5dc09d4642539d76d49542"
+IMAGE_FILES = (
+    ("diffusion_models/z_image_bf16.safetensors", 12309866400),
+    ("text_encoders/qwen_3_4b.safetensors", 8044982048),
+    ("vae/ae.safetensors", 335304388),
+)
 ACCELERATED_FILES = (
     (FP8, "Comfy-Org/MiniMax-H3", "54472221d27c695fca9621b0c3ed52f06c4af707",
      "diffusion_models/" + FP8_MODEL, "", 20958205608),
@@ -43,6 +49,23 @@ def validate_safetensors(path: Path, expected_size: int) -> None:
     tensors = [v for k, v in header.items() if k != "__metadata__"]
     if not tensors or max(t["data_offsets"][1] for t in tensors) != end:
         raise RuntimeError(f"模型数据区长度不符：{path.name}")
+
+
+def image_weights(root: Path, *, prepare: bool = False) -> dict:
+    files = []
+    for filename, size in IMAGE_FILES:
+        target = root / "models" / filename
+        if prepare and not target.is_file():
+            from huggingface_hub import hf_hub_download
+            downloaded = Path(hf_hub_download(
+                "Comfy-Org/z_image", "split_files/" + filename,
+                revision=IMAGE_REVISION, local_dir=root / "z-image",
+            ))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            downloaded.replace(target)
+        validate_safetensors(target, size)
+        files.append({"filename": filename, "revision": IMAGE_REVISION, "size": size})
+    return {"ready": True, "model": "Z-Image", "files": files}
 
 
 def prepare_model_cache(root: Path, include_fast: bool = False, refresh: bool = False, include_reference: bool = False) -> dict:

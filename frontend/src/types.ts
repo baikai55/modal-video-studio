@@ -1,5 +1,5 @@
 export type JobStatus = 'queued' | 'starting' | 'running' | 'recovering' | 'succeeded' | 'failed' | 'cancelled';
-export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit' | 'text-image';
+export type GenerationMode = 'text' | 'image' | 'keyframes' | 'reference' | 'motion' | 'edit' | 'text-image' | 'image-edit';
 export interface WorkflowOption { id: string; label: string; modes: GenerationMode[]; }
 export interface SessionIdentity { role: 'admin' | 'guest'; name: string; }
 export type SessionResponse = { authenticated: false } | ({ authenticated: true } & SessionIdentity);

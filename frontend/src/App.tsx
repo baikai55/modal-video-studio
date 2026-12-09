@@ -13,7 +13,7 @@ import type { WorkflowOption } from './types';
 import UsagePage from './UsagePage';
 import ShareKeysPage from './ShareKeysPage';
 import ReferenceInputs, { JobMaterials, MediaPreview } from './ReferenceInputs';
-import { DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, VIDEO_FPS, framesForDuration, emptyMaterials, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
+import { DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, VIDEO_FPS, framesForDuration, emptyMaterials, isImageMode, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
 import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus, type Upload } from './types';
 
 const activeStatuses: JobStatus[] = ['queued', 'starting', 'running', 'recovering'];
@@ -37,6 +37,7 @@ const statusLabels: Record<JobStatus, string> = {
 };
 
 interface JobsPage { jobs: Job[]; next_cursor: string | null; }
+type ImageUse = 'reference' | 'image' | 'image-edit';
 
 function presetOrientation(preset: Pick<Preset, 'width' | 'height'>) {
   return preset.width === preset.height ? 'square' : preset.width > preset.height ? 'landscape' : 'portrait';
@@ -56,7 +57,7 @@ async function loadVisibleJobs(count: number): Promise<JobsPage> {
 }
 
 function ModeIcon({ mode, size = 16 }: { mode: GenerationMode; size?: number }) {
-  const Icon = { text: Sparkles, image: ImagePlus, keyframes: Images, reference: Layers3, motion: Activity, edit: Replace, 'text-image': Images }[mode];
+  const Icon = { text: Sparkles, image: ImagePlus, keyframes: Images, reference: Layers3, motion: Activity, edit: Replace, 'text-image': Images, 'image-edit': Replace }[mode];
   return <Icon size={size} />;
 }
 
@@ -201,6 +202,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const [status, setStatus] = useState<StudioStatus | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [imagePresets, setImagePresets] = useState<Preset[]>([]);
+  const [h3ImagePresets, setH3ImagePresets] = useState<Preset[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
   const [gpus, setGpus] = useState<string[]>([]);
   const [gpu, setGpu] = useState('');
@@ -246,7 +248,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     const revision = dataRevision.current;
     const results = await Promise.allSettled([
       request<StudioStatus>('/status'),
-      request<{ presets: Preset[]; image_presets: Preset[]; workflows: WorkflowOption[]; gpus: string[]; default_gpu: string }>('/presets'),
+      request<{ presets: Preset[]; image_presets: Preset[]; h3_image_presets: Preset[]; workflows: WorkflowOption[]; gpus: string[]; default_gpu: string }>('/presets'),
       loadVisibleJobs(visibleJobLimit.current),
     ]);
     if (mounted.current && revision === dataRevision.current) {
@@ -255,6 +257,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       if (presetsResult.status === 'fulfilled') {
         setPresets(presetsResult.value.presets);
         setImagePresets(presetsResult.value.image_presets);
+        setH3ImagePresets(presetsResult.value.h3_image_presets);
         setWorkflows(presetsResult.value.workflows);
         setGpus(presetsResult.value.gpus);
         setGpu(current => current || presetsResult.value.default_gpu);
@@ -328,7 +331,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     const missingMaterial = materialError(mode, materials);
     if (missingMaterial) { setFormError(missingMaterial); return; }
     const durationNumber = Number(duration);
-    if (mode !== 'text-image' && (!duration.trim() || !Number.isInteger(durationNumber) || durationNumber < MIN_DURATION_SECONDS || durationNumber > MAX_DURATION_SECONDS)) {
+    if (!isImageMode(mode) && (!duration.trim() || !Number.isInteger(durationNumber) || durationNumber < MIN_DURATION_SECONDS || durationNumber > MAX_DURATION_SECONDS)) {
       setFormError(`视频时长应为 ${MIN_DURATION_SECONDS} 至 ${MAX_DURATION_SECONDS} 秒之间的整数。`);
       document.getElementById('duration')?.focus();
       return;
@@ -341,9 +344,10 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     setSubmitting(true);
     try {
       const job = await request<Job>('/jobs', { method: 'POST', body: JSON.stringify({
-        prompt: prompt.trim(), preset_id: mode === 'text-image' ? imagePresetId : presetId, seed: seedNumber, mode,
+        prompt: prompt.trim(), preset_id: isImageMode(mode) ? imagePresetId : presetId, seed: seedNumber, mode,
         gpu, workflow,
-        ...(mode === 'text-image' ? {} : { duration_seconds: durationNumber, ...materialPayload(mode, materials) }),
+        ...(isImageMode(mode) ? {} : { duration_seconds: durationNumber }),
+        ...(mode === 'text-image' ? {} : materialPayload(mode, materials)),
       }) });
       dataRevision.current += 1;
       jobsRef.current = [job, ...jobsRef.current.filter(item => item.id !== job.id)].slice(0, visibleJobLimit.current);
@@ -401,10 +405,10 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   function reuse(job: Job) {
     if (uploading || submitting) { setToast('请先等待素材上传或任务提交完成，再沿用参数。'); return; }
     setPrompt(job.prompt);
-    if (jobMode(job) === 'text-image') setImagePresetId(job.preset_id);
+    if (isImageMode(jobMode(job))) setImagePresetId(job.preset_id);
     else setPresetId(presets.some(preset => preset.id === job.preset_id) ? job.preset_id : presets[0]?.id || 'preview');
     setSeed(String(job.seed));
-    if (jobMode(job) !== 'text-image') setDuration(String(Math.floor(job.num_frames / job.fps)));
+    if (!isImageMode(jobMode(job))) setDuration(String(Math.floor(job.num_frames / job.fps)));
     setMode(jobMode(job));
     setWorkflow(job.workflow);
     setGpu(job.gpu);
@@ -420,17 +424,22 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     setToast(gpus.includes(job.gpu) ? '已填入这条作品的参数，修改后可再次生成。' : '已填入作品参数。原显卡现不可用，请确认本次显卡。');
   }
 
-  async function useImageForVideo(job: Job) {
+  async function useGeneratedImage(job: Job, target: ImageUse) {
     if (uploading || submitting || busyId) { setToast('请先等待当前操作完成，再使用这张图片。'); return; }
     setBusyId(job.id);
     try {
       const input = await request<Upload>(`/jobs/${encodeURIComponent(job.id)}/use-as-input`, { method: 'POST' });
-      setMaterials({ ...emptyMaterials(), input });
-      setMode('image');
-      setWorkflow('original');
-      const matchingPreset = presets.find(preset => preset.width === job.width && preset.height === job.height)
-        || presets.find(preset => presetOrientation(preset) === presetOrientation(job));
-      if (matchingPreset) setPresetId(matchingPreset.id);
+      setMaterials(target === 'image' ? { ...emptyMaterials(), input } : { ...emptyMaterials(), images: [input] });
+      setMode(target);
+      setWorkflow(target === 'image-edit' ? 'h3-image' : 'original');
+      const nextPresets = target === 'image-edit' ? h3ImagePresets : presets;
+      const matchingPreset = nextPresets.find(preset => preset.width === job.width && preset.height === job.height)
+        || nextPresets.find(preset => presetOrientation(preset) === presetOrientation(job));
+      if (matchingPreset) {
+        if (target === 'image-edit') setImagePresetId(matchingPreset.id);
+        else setPresetId(matchingPreset.id);
+      }
+      if (target === 'image-edit') setGpu('H100');
       setPrompt('');
       setConfirmExample(false);
       setFormError('');
@@ -440,17 +449,35 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
         promptInput.current?.focus();
         document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
-      setToast('图片已带入首帧图生，请填写动作、镜头与声音后提交。');
+      setToast(target === 'image-edit' ? '图片已带入编辑表单，请描述要保留和修改的内容。'
+        : target === 'reference' ? '图片已作为视频参考图，请填写动作、镜头与声音后提交。'
+        : '图片已作为视频首帧，请填写动作、镜头与声音后提交。');
     } catch (error) { setToast(errorMessage(error)); }
     finally { setBusyId(null); }
   }
 
   function selectGenerationType(image: boolean) {
-    if (image === (mode === 'text-image')) return;
+    if (image === isImageMode(mode)) return;
     setMode(image ? 'text-image' : 'text');
     setWorkflow(image ? 'z-image' : 'original');
+    if (image && !imagePresets.some(preset => preset.id === imagePresetId)) setImagePresetId('image-square');
     setFormError('');
     setConfirmExample(false);
+  }
+
+  function changeWorkflow(next: string) {
+    setWorkflow(next);
+    if (next === 'z-image' || next === 'h3-image') {
+      const previousPresets = workflow === 'h3-image' ? h3ImagePresets : imagePresets;
+      const previous = previousPresets.find(preset => preset.id === imagePresetId);
+      const nextPresets = next === 'h3-image' ? h3ImagePresets : imagePresets;
+      const selectedPreset = nextPresets.find(preset => preset.id === imagePresetId)
+        || nextPresets.find(preset => previous && presetOrientation(preset) === presetOrientation(previous))
+        || nextPresets[0];
+      if (selectedPreset) setImagePresetId(selectedPreset.id);
+      if (next === 'h3-image') setGpu('H100');
+    }
+    setFormError('');
   }
 
   async function logout() {
@@ -467,8 +494,8 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const currentJob = jobs.find(job => job.id === currentJobId);
   const worksTitle = isAdmin ? '全部作品' : '我的作品';
   const draftIds = new Set([materials.input, materials.end, ...materials.images, materials.video].flatMap(item => item ? [item.id] : []));
-  const isImageGeneration = mode === 'text-image';
-  const selectedPresets = isImageGeneration ? imagePresets : presets;
+  const isImageGeneration = isImageMode(mode);
+  const selectedPresets = isImageGeneration ? workflow === 'h3-image' ? h3ImagePresets : imagePresets : presets;
   const selectedPresetId = isImageGeneration ? imagePresetId : presetId;
   const selectPreset = isImageGeneration ? setImagePresetId : setPresetId;
   const currentPreset = selectedPresets.find(preset => preset.id === selectedPresetId);
@@ -476,9 +503,9 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const visiblePresets = selectedPresets.filter(preset => presetOrientation(preset) === presetTab);
   const durationNumber = Number(duration);
   const validDuration = duration.trim() !== '' && Number.isInteger(durationNumber) && durationNumber >= MIN_DURATION_SECONDS && durationNumber <= MAX_DURATION_SECONDS;
-  const displayedWorkflows = workflows.filter(option => isImageGeneration ? option.id === 'z-image' : option.id !== 'z-image');
+  const displayedWorkflows = workflows.filter(option => isImageGeneration === option.modes.some(isImageMode));
   const availableWorkflows = displayedWorkflows.filter(option => option.modes.includes(mode)
-    && (option.id === 'original' || gpu === 'L40S' || gpu === 'H100'));
+    && (option.id === 'h3-image' ? gpu === 'H100' : option.id === 'original' || gpu === 'L40S' || gpu === 'H100'));
   const validWorkflow = availableWorkflows.some(option => option.id === workflow);
   const selectionError = gpus.length && !gpus.includes(gpu) ? '原显卡当前不可用，请选择本次生成的显卡。'
     : workflows.length && !validWorkflow ? '已选工作流不支持当前生成方式或显卡，请重新选择工作流。' : '';
@@ -509,7 +536,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       <div id="studio-panel" hidden={page !== 'studio'}>
       <section className="workspace-intro">
         <div><span className="eyebrow"><span /> YOUR CREATIVE SPACE</span><h1>让想象，开始流动。</h1><p>从文字、图片或一段动作出发，创作下一段故事。</p></div>
-        <div className="model-tag"><span className="model-icon"><Sparkles size={19} strokeWidth={1.5} /></span><div><span className="model-label">当前生成模型</span><strong>{modelForMode(mode)}</strong></div></div>
+        <div className="model-tag"><span className="model-icon"><Sparkles size={19} strokeWidth={1.5} /></span><div><span className="model-label">当前生成模型</span><strong>{modelForMode(mode, workflow)}</strong></div></div>
       </section>
 
       {status?.provider === 'fake' && <div className="notice-banner demo-banner" role="status"><Info size={18} /><span><strong>本地演示模式</strong> · 当前使用测试执行器，不会调用 GPU，也不代表真实模型生成效果。</span></div>}
@@ -524,7 +551,12 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
               <button type="button" className={!isImageGeneration ? 'selected' : ''} aria-pressed={!isImageGeneration} disabled={uploading || submitting} onClick={() => selectGenerationType(false)}><Film size={16} />生视频</button>
               <button type="button" className={isImageGeneration ? 'selected' : ''} aria-pressed={isImageGeneration} disabled={uploading || submitting} onClick={() => selectGenerationType(true)}><Images size={16} />生图</button>
             </div>
-            {!isImageGeneration && <div className="mode-grid" role="group" aria-label="生成方式">{modes.filter(item => item.id !== 'text-image').map(item => <button key={item.id} type="button" className={mode === item.id ? 'selected' : ''} onClick={() => { setMode(item.id); if (!isReferenceMode(item.id)) setMaterials(current => ({ ...current, useVideoAudio: false })); setFormError(''); setConfirmExample(false); }} aria-pressed={mode === item.id} disabled={uploading || submitting}><ModeIcon mode={item.id} />{item.label}</button>)}</div>}
+            <div className="mode-grid" role="group" aria-label="生成方式">{modes.filter(item => isImageMode(item.id) === isImageGeneration).map(item => <button key={item.id} type="button" className={mode === item.id ? 'selected' : ''} onClick={() => {
+              setMode(item.id);
+              if (item.id === 'image-edit') { changeWorkflow('h3-image'); setMaterials(current => ({ ...emptyMaterials(), images: current.images })); }
+              else if (!isReferenceMode(item.id)) setMaterials(current => ({ ...current, useVideoAudio: false }));
+              setFormError(''); setConfirmExample(false);
+            }} aria-pressed={mode === item.id} disabled={uploading || submitting}><ModeIcon mode={item.id} />{item.label}</button>)}</div>
             <p className="mode-description">{modeInfo(mode).description}</p>
             <ReferenceInputs mode={mode} value={materials} onChange={setMaterials} onBusyChange={setUploading} onInsertTag={insertReferenceTag} disabled={submitting} />
             {mode === 'image' && materials.input && <div className="prompt-actions"><button type="button" className="text-button" disabled={uploading || submitting} onClick={() => {
@@ -534,11 +566,12 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
             }}><Layers3 size={13} />用这张图作参考 · 不固定首帧<ArrowRight size={13} /></button></div>}
 
             <div className="form-field prompt-field">
-              <div className="field-label"><label htmlFor="prompt">{mode === 'text' || isImageGeneration ? '描述你想看到的画面' : '描述动作、镜头与声音'}</label><span>{prompt.length}<span className="muted-divider"> / </span>2000</span></div>
+              <div className="field-label"><label htmlFor="prompt">{mode === 'image-edit' ? '描述要保留和修改的内容' : mode === 'text' || isImageGeneration ? '描述你想看到的画面' : '描述动作、镜头与声音'}</label><span>{prompt.length}<span className="muted-divider"> / </span>2000</span></div>
               <textarea id="prompt" ref={promptInput} value={prompt} maxLength={2000} onChange={event => setPrompt(event.target.value)}
                 placeholder={modeInfo(mode).example}
                 rows={7} disabled={submitting} />
-              <p className="input-hint"><Sparkles size={12} />{isImageGeneration ? '描述人物外貌、服装、构图、光线和风格。' : '描述主体、动作、镜头和声音，会让画面更接近想象。'}</p>
+              <p className="input-hint"><Sparkles size={12} />{mode === 'image-edit' ? '用图片标签说明各张图的用途，写清要保留和修改的部分。' : isImageGeneration ? '描述人物外貌、服装、构图、光线和风格。' : '描述主体、动作、镜头和声音，会让画面更接近想象。'}</p>
+              {isImageGeneration && workflow === 'h3-image' && <p className="input-hint">直接使用你的原文；模型更适合完整、详细的英文描述。</p>}
               <div className="prompt-actions"><button type="button" className="text-button" disabled={submitting} onClick={() => prompt.trim() ? setConfirmExample(true) : applyExample()}><Copy size={12} />填入{modeInfo(mode).label}示例</button></div>
               {confirmExample && <div className="prompt-example-confirm"><p>用示例替换当前描述？替换后仍可自由编辑。</p><div><button type="button" className="text-button" disabled={submitting} onClick={applyExample}>替换为示例</button><button type="button" className="text-button" onClick={() => setConfirmExample(false)}>保留当前描述</button></div></div>}
             </div>
@@ -548,10 +581,10 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
                 {gpu && !gpus.includes(gpu) && <option value={gpu} disabled>{gpu}（当前不可用）</option>}
                 {gpus.map(item => <option key={item} value={item}>{item}</option>)}
               </select></label>
-              <label>工作流<select value={workflow} onChange={event => setWorkflow(event.target.value)} disabled={submitting || !displayedWorkflows.length}>
+              <label>工作流<select value={workflow} onChange={event => changeWorkflow(event.target.value)} disabled={submitting || !displayedWorkflows.length}>
                 {!displayedWorkflows.some(option => option.id === workflow) && <option value={workflow} disabled>请重新选择工作流</option>}
-                {displayedWorkflows.map(option => <option key={option.id} value={option.id} disabled={!availableWorkflows.some(available => available.id === option.id)}>
-                  {option.label}{!isImageGeneration && <>（{WORKFLOW_NOTES[option.id]}{!option.modes.includes(mode) ? '；需参考模式' : option.id !== 'original' && gpu !== 'L40S' && gpu !== 'H100' ? '；此显卡不可用' : ''}）</>}
+                {displayedWorkflows.map(option => <option key={option.id} value={option.id} disabled={isImageGeneration ? !option.modes.includes(mode) : !availableWorkflows.some(available => available.id === option.id)}>
+                  {option.label}{option.id === 'h3-image' && '（使用 H100）'}{!isImageGeneration && <>（{WORKFLOW_NOTES[option.id]}{!option.modes.includes(mode) ? '；需参考模式' : option.id !== 'original' && gpu !== 'L40S' && gpu !== 'H100' ? '；此显卡不可用' : ''}）</>}
                 </option>)}
               </select></label>
             </div>
@@ -596,7 +629,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
         <section className="result-panel" id="current-result" aria-label="本次生成预览">
           {currentJob ? <>
-            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} onUseImage={() => void useImageForVideo(currentJob)} onRecover={() => void updateJob(currentJob, 'recover')} busy={busyId === currentJob.id} title="本次生成" />}
+            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} onUseImage={target => void useGeneratedImage(currentJob, target)} onRecover={() => void updateJob(currentJob, 'recover')} busy={busyId === currentJob.id} title="本次生成" />}
             <div className="result-footer"><p>任务和作品会保存在“{worksTitle}”，离开工作台后仍可查看。</p><button type="button" className="text-button" onClick={() => setPage('works')}>查看{worksTitle}<ArrowRight size={14} /></button>
               {currentJob.status === 'queued' && <button type="button" className="secondary-button" disabled={busyId === currentJob.id} onClick={() => void updateJob(currentJob, 'cancel')}>{busyId === currentJob.id ? <LoaderCircle className="spin" size={14} /> : <X size={14} />}取消排队</button>}
             </div>
@@ -624,7 +657,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
           {loading ? <div className="gallery-empty"><LoaderCircle size={27} className="spin" /><h3>正在载入作品</h3><p>稍等片刻，工作台马上就绪。</p></div>
             : filteredJobs.length === 0 ? <EmptyGallery filter={filter} hasJobs={jobs.length > 0} onCreate={() => { setPage('studio'); setFilter('all'); window.requestAnimationFrame(() => { promptInput.current?.focus(); document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }); }} />
             : <div className="works-grid">{filteredJobs.map(job => <JobCard key={job.id} job={job} now={now} busy={busyId === job.id}
-              onOpen={() => setSelectedId(job.id)} onCancel={() => void updateJob(job, 'cancel')} onReuse={() => reuse(job)} onUseImage={() => void useImageForVideo(job)} onDelete={() => setDeleteJob(job)} />)}</div>}
+              onOpen={() => setSelectedId(job.id)} onCancel={() => void updateJob(job, 'cancel')} onReuse={() => reuse(job)} onUseImage={target => void useGeneratedImage(job, target)} onDelete={() => setDeleteJob(job)} />)}</div>}
 
           {hasMoreJobs && <button type="button" className="secondary-button older-works" disabled={refreshing} onClick={() => {
             visibleJobLimit.current = jobs.length + WORKS_PAGE_SIZE;
@@ -647,7 +680,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
     {toast && <div className="toast" role="status"><Info size={17} /><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
     {showUnusedUploads && <Modal label="清理闲置素材" onClose={() => setShowUnusedUploads(false)}><UnusedUploads draftIds={draftIds} /></Modal>}
-    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} onUseImage={() => void useImageForVideo(selected)} onRecover={() => void updateJob(selected, 'recover')} busy={busyId === selected.id} title="作品详情" /></Modal>}
+    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} onUseImage={target => void useGeneratedImage(selected, target)} onRecover={() => void updateJob(selected, 'recover')} busy={busyId === selected.id} title="作品详情" /></Modal>}
     {deleteJob && <Modal label="删除作品" onClose={() => { if (!busyId) setDeleteJob(null); }}>
       <div className="delete-dialog"><span className="delete-icon"><Trash2 size={23} /></span><h2>删除这条{deleteJob.status === 'succeeded' ? '作品' : '记录'}？</h2><p>对应的作品文件与记录会移除，已记录的用量会保留。删除后无法恢复，请先下载想保留的作品。</p><div className="dialog-actions"><button className="secondary-button" onClick={() => setDeleteJob(null)} disabled={busyId === deleteJob.id}>保留</button><button className="danger-button" onClick={() => void remove()} disabled={busyId === deleteJob.id}>{busyId === deleteJob.id ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}确认删除</button></div></div>
     </Modal>}
@@ -669,7 +702,7 @@ function StatusBadge({ status }: { status: JobStatus }) {
 }
 
 function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onUseImage, onDelete }: {
-  job: Job; now: number; busy: boolean; onOpen: () => void; onCancel: () => void; onReuse: () => void; onUseImage: () => void; onDelete: () => void;
+  job: Job; now: number; busy: boolean; onOpen: () => void; onCancel: () => void; onReuse: () => void; onUseImage: (target: ImageUse) => void; onDelete: () => void;
 }) {
   const active = activeStatuses.includes(job.status);
   const elapsed = job.started_at ? (now - new Date(job.started_at).getTime()) / 1000 : null;
@@ -696,7 +729,11 @@ function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onUseImage, onDele
     </button>
     <div className="work-body"><div className="work-status-row"><StatusBadge status={job.status} /><time dateTime={job.created_at}>{formatDate(job.created_at)}</time></div><button className="work-prompt" onClick={onOpen}>{job.prompt}</button><div className="work-meta"><span>{job.width} × {job.height}</span>{!isImage && <span>{clipDuration(job)}</span>}{job.metrics?.output_bytes ? <span>{fileSize(job.metrics.output_bytes)}</span> : null}</div><div className="work-reference-summary"><span className="work-owner" title={job.owner_name}>{job.owner_name}</span><span>{job.model || modelForMode(mode)}</span>{imageCount > 0 && <span>{imageCount} 张图片</span>}{videoCount > 0 && <span>{videoCount} 段参考视频</span>}{job.reference_video_use_audio && <span>含声音参考</span>}</div></div>
     <p className="work-workflow">{job.is_benchmark && <strong>测试对照 · </strong>}{job.gpu} · {job.workflow_label}{job.is_benchmark && job.metrics?.generation_seconds !== undefined && <> · {formatDuration(job.metrics.generation_seconds)}</>}</p>
-    {job.status === 'succeeded' && isImage && <div className="work-use-image"><button type="button" className="text-button" onClick={onUseImage} disabled={busy}>{busy ? <LoaderCircle className="spin" size={13} /> : <Film size={13} />}用这张图生成视频<ArrowRight size={13} /></button></div>}
+    {job.status === 'succeeded' && isImage && <div className="work-use-image">
+      <button type="button" className="text-button" onClick={() => onUseImage('reference')} disabled={busy}>{busy ? <LoaderCircle className="spin" size={13} /> : <Layers3 size={13} />}作视频参考</button>
+      <button type="button" className="text-button" onClick={() => onUseImage('image')} disabled={busy}><ImagePlus size={13} />作首帧</button>
+      <button type="button" className="text-button" onClick={() => onUseImage('image-edit')} disabled={busy}><Replace size={13} />编辑图片</button>
+    </div>}
     <div className="work-actions"><button className="text-button" onClick={onReuse} title="填入原有参数，不会立即生成"><Copy size={13} /> 沿用参数</button><div>
       {job.download_url && <a className="icon-button" href={job.download_url} title={isImage ? '下载图片' : '下载视频'} aria-label={isImage ? '下载图片' : '下载视频'}><ArrowDownToLine size={16} /></a>}
       {job.status === 'queued' ? <button className="icon-button" onClick={onCancel} disabled={busy} title="取消排队" aria-label="取消排队">{busy ? <LoaderCircle className="spin" size={16} /> : <X size={16} />}</button>
@@ -776,7 +813,7 @@ function UnusedUploads({ draftIds }: { draftIds: Set<string> }) {
   </section>;
 }
 
-function JobDetail({ job, now, onReuse, onUseImage, onRecover, busy, title }: { job: Job; now: number; onReuse: () => void; onUseImage: () => void; onRecover: () => void; busy: boolean; title: string }) {
+function JobDetail({ job, now, onReuse, onUseImage, onRecover, busy, title }: { job: Job; now: number; onReuse: () => void; onUseImage: (target: ImageUse) => void; onRecover: () => void; busy: boolean; title: string }) {
   const isImage = job.output_type === 'image';
   return <div className="job-detail">
     <div className="detail-heading"><span className="eyebrow">YOUR CREATION</span><h2>{title}</h2></div>
@@ -797,7 +834,11 @@ function JobDetail({ job, now, onReuse, onUseImage, onRecover, busy, title }: { 
       <JobMaterials job={job} />
       <div className="detail-actions"><button className="secondary-button" onClick={onReuse}><Copy size={15} /> 沿用参数</button>
         {job.can_recover && <button className="primary-button" disabled={busy} onClick={onRecover}><ArrowDownToLine size={16} />重新取回作品</button>}
-        {job.status === 'succeeded' && isImage && <button className="secondary-button" disabled={busy} onClick={onUseImage}>{busy ? <LoaderCircle className="spin" size={15} /> : <Film size={15} />}用这张图生成视频</button>}
+        {job.status === 'succeeded' && isImage && <>
+          <button className="secondary-button" disabled={busy} onClick={() => onUseImage('reference')}>{busy ? <LoaderCircle className="spin" size={15} /> : <Layers3 size={15} />}作视频参考</button>
+          <button className="secondary-button" disabled={busy} onClick={() => onUseImage('image')}><ImagePlus size={15} />作首帧</button>
+          <button className="secondary-button" disabled={busy} onClick={() => onUseImage('image-edit')}><Replace size={15} />编辑图片</button>
+        </>}
         {job.download_url && <a className="primary-button" href={job.download_url}><ArrowDownToLine size={16} /> 下载{isImage ? '图片' : '视频'}</a>}</div>
     </div>
   </div>;

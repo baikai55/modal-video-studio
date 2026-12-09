@@ -11,7 +11,8 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 from PIL import Image, UnidentifiedImageError
-from gpu.image_workflow import IMAGE_MODE, IMAGE_WORKFLOW
+from gpu.image_workflow import IMAGE_MODES
+from gpu.options import validate_workflow
 
 from .config import Settings
 from .database import Database, now
@@ -90,7 +91,7 @@ class JobWorker:
 
     def payload(self, job: dict) -> dict:
         mode = job.get("mode") or ("image" if job.get("input_id") else "text")
-        fields = ("prompt", "width", "height", "seed") if mode == IMAGE_MODE else ("prompt", "width", "height", "num_frames", "fps", "seed")
+        fields = ("prompt", "width", "height", "seed") if mode in IMAGE_MODES else ("prompt", "width", "height", "num_frames", "fps", "seed")
         result = {key: job[key] for key in fields}
         result["job_id"] = job["id"]
         if job.get("workflow", "original") != "original":
@@ -100,13 +101,16 @@ class JobWorker:
         references = reference_ids(job)
         try:
             validate_selection(mode, job.get("input_id"), job.get("end_input_id"), references, job.get("reference_video_id"))
+            validate_workflow(job.get("workflow", "original"), mode)
         except ValueError:
             raise ProviderError("任务的生成方式与素材不匹配，请重新创建任务") from None
         result["mode"] = mode
         use_audio = bool(job.get("reference_video_use_audio", False))
-        if mode == IMAGE_MODE:
-            if job.get("workflow") != IMAGE_WORKFLOW or use_audio:
-                raise ProviderError("文生图任务的工作流或素材不匹配，请重新创建任务")
+        if mode in IMAGE_MODES:
+            if use_audio:
+                raise ProviderError("生图任务不支持原声参考，请重新创建任务")
+            if references:
+                result["reference_images_base64"] = [self.upload_base64(value, "image") for value in references]
             return result
         if use_audio and (mode not in REFERENCE_MODES or not job.get("reference_video_id")):
             raise ProviderError("原声参考需要含声音的参考视频，请重新创建任务")
@@ -212,7 +216,7 @@ class JobWorker:
         if not isinstance(result, dict):
             raise ProviderError("生成服务返回格式不正确")
         output_path = validate_output_path(result.get("output_path"))
-        is_image = job.get("mode") == IMAGE_MODE
+        is_image = job.get("mode") in IMAGE_MODES
         suffix = ".png" if is_image else ".mp4"
         if Path(output_path).suffix.lower() != suffix or (is_image and output_path != f"{job['id']}.png"):
             raise ProviderError("生成服务返回的文件与任务类型不匹配")

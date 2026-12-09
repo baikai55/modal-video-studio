@@ -1,9 +1,4 @@
-"""Z-Image BF16 text-to-image graph using the existing pinned ComfyUI runtime.
-
-Uses the official Comfy-Org image_z_image template's core nodes, shift 3,
-res_multistep/simple sampler and CFG 4. Thirty steps are within the model's
-documented 28–50 range. User prompts are passed through unchanged.
-"""
+"""Pinned ComfyUI image graphs; user prompts pass through unchanged."""
 
 from __future__ import annotations
 
@@ -11,45 +6,127 @@ from pathlib import Path
 import re
 
 IMAGE_MODE = "text-image"
+IMAGE_EDIT_MODE = "image-edit"
+IMAGE_MODES = {IMAGE_MODE, IMAGE_EDIT_MODE}
 IMAGE_WORKFLOW = "z-image"
+H3_IMAGE_WORKFLOW = "h3-image"
+IMAGE_WORKFLOWS = {IMAGE_WORKFLOW, H3_IMAGE_WORKFLOW}
 IMAGE_MODEL = "Z-Image"
-IMAGE_PRESETS = (
-    {"id": "image-square", "label": "方形", "width": 1024, "height": 1024,
-     "num_frames": 1, "fps": 1, "description": "1024 × 1024"},
-    {"id": "image-portrait", "label": "竖屏人像", "width": 768, "height": 1344,
-     "num_frames": 1, "fps": 1, "description": "768 × 1344"},
-    {"id": "image-landscape", "label": "横屏", "width": 1344, "height": 768,
-     "num_frames": 1, "fps": 1, "description": "1344 × 768"},
+H3_IMAGE_MODEL = "MiniMax H3-Image"
+H3_IMAGE_COMFY_COMMIT = "989d93d0d968e704c589ce0146bb18c77f6b50cc"
+MAX_IMAGE_REFERENCE_IMAGES = 16
+IMAGE_PRESETS = tuple(
+    {"id": preset_id, "label": label, "width": width, "height": height,
+     "num_frames": 1, "fps": 1, "description": description}
+    for preset_id, label, width, height, description in (
+        ("image-square", "方形", 1024, 1024, "1024 × 1024"),
+        ("image-portrait", "竖屏人像", 768, 1344, "768 × 1344"),
+        ("image-landscape", "横屏", 1344, 768, "1344 × 768"),
+        ("image-square-hd", "方形 · 1536", 1536, 1536, "更多细节，生成耗时增加。"),
+        ("image-square-2k", "方形 · 2K", 2048, 2048, "更多细节，生成耗时增加。"),
+        ("image-portrait-2k", "竖屏 · 2K", 1152, 2048, "适合竖屏人像和壁纸。"),
+        ("image-landscape-2k", "横屏 · 2K", 2048, 1152, "适合横屏场景和壁纸。"),
+        ("image-landscape-4-3", "横屏 · 4:3", 1152, 864, "4:3 构图。"),
+        ("image-portrait-3-4", "竖屏 · 3:4", 864, 1152, "3:4 构图。"),
+        ("image-landscape-3-2", "横屏 · 3:2", 1248, 832, "3:2 摄影构图。"),
+        ("image-portrait-2-3", "竖屏 · 2:3", 832, 1248, "2:3 摄影构图。"),
+    )
+)
+H3_IMAGE_PRESETS = tuple(
+    {"id": preset_id, "label": label, "width": width, "height": height,
+     "num_frames": 1, "fps": 1, "description": "约 16 MP，原生生成；耗时、显存和费用增加。" if "4k" in preset_id else "约 4 MP，适合先试提示词和编辑效果。"}
+    for preset_id, label, width, height in (
+        ("h3-image-square", "方形 · 2K", 2048, 2048),
+        ("h3-image-portrait", "竖屏 · 2K", 1536, 2720),
+        ("h3-image-landscape", "横屏 · 2K", 2720, 1536),
+        ("h3-image-square-4k", "方形 · 4K", 4096, 4096),
+        ("h3-image-portrait-4k", "竖屏 · 4K", 3072, 5472),
+        ("h3-image-landscape-4k", "横屏 · 4K", 5472, 3072),
+        ("h3-image-landscape-4-3", "横屏 · 4:3", 2304, 1728),
+        ("h3-image-portrait-3-4", "竖屏 · 3:4", 1728, 2304),
+        ("h3-image-landscape-3-2", "横屏 · 3:2", 2496, 1664),
+        ("h3-image-portrait-2-3", "竖屏 · 2:3", 1664, 2496),
+        ("h3-image-landscape-21-9", "横屏 · 21:9", 3136, 1344),
+    )
 )
 IMAGE_STEPS = 30
 IMAGE_CFG = 4.0
 IMAGE_SHIFT = 3.0
+H3_IMAGE_STEPS = 6
+H3_IMAGE_CFG = 1.0
 IMAGE_JOB_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
+MAX_ENCODED_IMAGE_LENGTH = 4 * ((10 * 1024 * 1024 + 2) // 3)
+
+
+def image_presets(workflow: str) -> tuple[dict, ...]:
+    if workflow == IMAGE_WORKFLOW:
+        return IMAGE_PRESETS
+    if workflow == H3_IMAGE_WORKFLOW:
+        return H3_IMAGE_PRESETS
+    raise ValueError("生图工作流无效")
 
 
 def validate_image_payload(payload: object) -> dict:
     required = {"job_id", "prompt", "width", "height", "seed", "mode", "workflow"}
-    if not isinstance(payload, dict) or not required.issubset(payload) or set(payload) - required - {"gpu"}:
+    if not isinstance(payload, dict) or not required.issubset(payload) or set(payload) - required - {"gpu", "reference_images_base64"}:
         raise ValueError("生图参数缺失或包含不支持的字段")
-    if payload["mode"] != IMAGE_MODE or payload["workflow"] != IMAGE_WORKFLOW:
-        raise ValueError("生图模式需要 Z-Image 工作流")
+    mode, workflow = payload["mode"], payload["workflow"]
+    if not isinstance(mode, str) or not isinstance(workflow, str) or mode not in IMAGE_MODES or workflow not in IMAGE_WORKFLOWS:
+        raise ValueError("生图模式或工作流无效")
+    if mode == IMAGE_EDIT_MODE and workflow != H3_IMAGE_WORKFLOW:
+        raise ValueError("图片编辑需要 H3-Image 工作流")
+    references = payload.get("reference_images_base64", [])
+    if not isinstance(references, list) or len(references) > MAX_IMAGE_REFERENCE_IMAGES:
+        raise ValueError("图片编辑最多支持 16 张参考图")
+    if (mode == IMAGE_EDIT_MODE) != bool(references):
+        raise ValueError("文生图不能带入参考图，图片编辑需要至少一张参考图")
+    if any(not isinstance(value, str) or not value or len(value) > MAX_ENCODED_IMAGE_LENGTH for value in references):
+        raise ValueError("参考图片内容无效或超过大小限制")
     if not isinstance(payload["job_id"], str) or not IMAGE_JOB_ID.fullmatch(payload["job_id"]):
         raise ValueError("任务编号无效")
     if not isinstance(payload["prompt"], str) or not payload["prompt"].strip() or len(payload["prompt"]) > 2000:
         raise ValueError("提示词需要 1–2000 个字符")
     if any(type(payload[name]) is not int for name in ("width", "height", "seed")):
         raise ValueError("尺寸和种子必须是整数")
-    if (payload["width"], payload["height"]) not in {(p["width"], p["height"]) for p in IMAGE_PRESETS}:
+    if (payload["width"], payload["height"]) not in {(p["width"], p["height"]) for p in image_presets(workflow)}:
         raise ValueError("生图尺寸不支持")
     if not 0 <= payload["seed"] <= 2**32 - 1:
         raise ValueError("种子超出允许范围")
     if "gpu" in payload and payload["gpu"] not in {"L40S", "H100"}:
         raise ValueError("生图显卡无效")
+    if workflow == H3_IMAGE_WORKFLOW and payload.get("gpu") != "H100":
+        raise ValueError("H3-Image 需要 H100 显卡")
     return dict(payload)
 
 
-def build_image_workflow(payload: dict) -> dict:
+def build_image_workflow(payload: dict, reference_image_names: list[str] | None = None) -> dict:
     request = validate_image_payload(payload)
+    if request["workflow"] == H3_IMAGE_WORKFLOW:
+        names = reference_image_names or []
+        expected_names = [f"{request['job_id']}-ref-{index + 1}.png" for index in range(len(request.get("reference_images_base64", [])))]
+        if names != expected_names:
+            raise ValueError("图片编辑的参考图文件与任务不匹配")
+        graph = {
+            "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
+            "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax", "device": "default"}},
+            "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_image_vae_fp16.safetensors"}},
+            "conditioning": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {
+                "clip": ["clip", 0], "vae": ["vae", 0], "prompt": request["prompt"],
+                "width": request["width"], "height": request["height"],
+                **{f"images.image_{index + 1}": [f"reference_{index + 1}", 0] for index in range(len(names))},
+            }},
+            "negative": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["conditioning", 0]}},
+            "sampler": {"class_type": "KSampler", "inputs": {
+                "model": ["model", 0], "positive": ["conditioning", 0], "negative": ["negative", 0],
+                "latent_image": ["conditioning", 1], "seed": request["seed"], "steps": H3_IMAGE_STEPS,
+                "cfg": H3_IMAGE_CFG, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+            }},
+            "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]}},
+            "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": f"studio/{request['job_id']}"}},
+        }
+        graph.update({f"reference_{index + 1}": {"class_type": "LoadImage", "inputs": {"image": name}}
+                      for index, name in enumerate(names)})
+        return graph
     return {
         "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_bf16.safetensors", "weight_dtype": "default"}},
         "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},

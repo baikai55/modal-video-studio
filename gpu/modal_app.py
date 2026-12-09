@@ -22,7 +22,7 @@ from pathlib import Path
 import modal
 
 from gpu.models import accelerated_weights, check_model_cache, prepare_model_cache, image_weights
-from gpu.image_workflow import IMAGE_MODE, build_image_workflow, find_image_output, validate_image_payload
+from gpu.image_workflow import IMAGE_MODES, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, H3_IMAGE_COMFY_COMMIT, build_image_workflow, find_image_output, validate_image_payload
 from gpu.options import ORIGINAL
 from gpu.resources import ContainerResourceSampler, WorkerResources, WorkerRuntime
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
@@ -36,6 +36,7 @@ if PROFILE not in {"base", "fast"}:
 WEIGHTS = "/weights"
 OUTPUTS = "/results"
 COMFY = "/opt/ComfyUI"
+H3_IMAGE_COMFY = "/opt/ComfyUI-H3Image"
 LOCAL_OUTPUT = "/tmp/studio-comfy-output"
 LOCAL_INPUT = "/tmp/studio-comfy-input"
 REQUEST_TIMEOUT = 2400
@@ -73,6 +74,12 @@ base_gpu_image = (
 sage_image_id = os.environ.get("MODAL_SAGE_IMAGE_ID", "")
 gpu_image = (
     (modal.Image.from_id(sage_image_id) if sage_image_id else base_gpu_image)
+    .run_commands(
+        f"git init {H3_IMAGE_COMFY}",
+        f"git -C {H3_IMAGE_COMFY} remote add origin https://github.com/Comfy-Org/ComfyUI.git",
+        f"git -C {H3_IMAGE_COMFY} fetch --depth 1 origin {H3_IMAGE_COMFY_COMMIT}",
+        f"git -C {H3_IMAGE_COMFY} checkout --detach FETCH_HEAD",
+    )
     .env({**RUNTIME_ENV, "MODAL_SAGE_IMAGE_ID": sage_image_id, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "DO_NOT_TRACK": "1", "PYTHONUNBUFFERED": "1"})
     .add_local_dir(Path(__file__).parent, "/root/gpu", ignore=["__pycache__", "*.pyc"])
 )
@@ -94,6 +101,8 @@ def model_status(profile: str = "base") -> dict:
     """Readiness inspection without starting a GPU."""
     try:
         weights.reload()
+        if profile in IMAGE_WORKFLOWS:
+            return image_weights(Path(WEIGHTS), profile)
         manifest = check_model_cache(Path(WEIGHTS), profile)
         return {"ready": True, "profile": profile, "comfy_commit": COMFY_COMMIT, "files": list(manifest["files"].values())}
     except (RuntimeError, ValueError, OSError) as exc:
@@ -101,10 +110,10 @@ def model_status(profile: str = "base") -> dict:
 
 
 @app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
-def prepare_image_models() -> dict:
-    """Prepare the pinned Z-Image weights on Modal CPU, with no GPU allocation."""
+def prepare_image_models(workflow: str = "z-image") -> dict:
+    """Prepare pinned image weights on Modal CPU, with no GPU allocation."""
     weights.reload()
-    status = image_weights(Path(WEIGHTS), prepare=True)
+    status = image_weights(Path(WEIGHTS), workflow, prepare=True)
     weights.commit()
     return status
 
@@ -144,6 +153,7 @@ class VideoWorker:
         self.process = None
         self.active_profile = None
         self.sage = False
+        self.comfy_directory = COMFY
         # Local identity for grouping this container's calls, never a host/account ID.
         self.container_id = uuid.uuid4().hex
 
@@ -160,8 +170,8 @@ class VideoWorker:
         config_path = Path("/tmp/studio-model-paths.yaml")
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
         self.process = subprocess.Popen(
-            [sys.executable, COMFY + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path), *self._comfy_flags()],
-            cwd=COMFY,
+            [sys.executable, self.comfy_directory + "/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--offline", "--disable-metadata", "--cache-none", "--reserve-vram", "2", "--input-directory", LOCAL_INPUT, "--output-directory", LOCAL_OUTPUT, "--extra-model-paths-config", str(config_path), *self._comfy_flags()],
+            cwd=self.comfy_directory,
         )
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
@@ -169,7 +179,8 @@ class VideoWorker:
                 raise RuntimeError("ComfyUI 启动失败；请检查该 Modal 容器日志")
             try:
                 info = _request("/object_info")
-                if not {"MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo", "SaveVideo", "LoadVideo", "GetVideoComponents"}.issubset(info):
+                required = {"MiniMaxH3ImageConditioning"} if self.comfy_directory == H3_IMAGE_COMFY else {"MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo", "SaveVideo", "LoadVideo", "GetVideoComponents"}
+                if not required.issubset(info):
                     raise RuntimeError("固定 ComfyUI 版本未成功加载 H3/视频节点")
                 return time.perf_counter() - started
             except (urllib.error.URLError, TimeoutError, ConnectionError):
@@ -197,10 +208,10 @@ class VideoWorker:
     def generate(self, payload: dict) -> dict:
         started = time.perf_counter()
         method_deadline = time.monotonic() + REQUEST_TIMEOUT
-        is_image = isinstance(payload, dict) and payload.get("mode") == IMAGE_MODE
+        is_image = isinstance(payload, dict) and isinstance(payload.get("mode"), str) and payload["mode"] in IMAGE_MODES
         request = validate_image_payload(payload) if is_image else validate_payload(payload, PROFILE)
-        profile = "z-image" if is_image else task_profile(request, PROFILE)
         workflow = request.get("workflow", ORIGINAL)
+        profile = workflow if is_image else task_profile(request, PROFILE)
         gpu = request.get("gpu", RESOURCES.gpu)
         if is_image and gpu not in {"L40S", "H100"}:
             raise ValueError("生图仅支持 L40S 或 H100")
@@ -264,7 +275,7 @@ class VideoWorker:
                 validate_video_file(video_path, use_audio=request.get("reference_video_use_audio", False))
                 video_name = video_path.name
             if is_image:
-                graph = build_image_workflow(request)
+                graph = build_image_workflow(request, reference_image_names=reference_names)
             else:
                 graph = build_workflow(request, PROFILE, image_name, end_image_name=end_image_name,
                                        reference_image_names=reference_names, reference_video_name=video_name)
@@ -279,12 +290,13 @@ class VideoWorker:
             if needs_start:
                 weights.reload()
             if is_image:
-                image_weights(Path(WEIGHTS))
+                image_weights(Path(WEIGHTS), workflow)
             else:
                 check_model_cache(Path(WEIGHTS), profile)
             if accelerated:
                 accelerated_weights(Path(WEIGHTS), workflow)
             self.sage = accelerated
+            self.comfy_directory = H3_IMAGE_COMFY if workflow == H3_IMAGE_WORKFLOW else COMFY
             if needs_start:
                 startup_seconds = self._start()
                 is_cold_start = True

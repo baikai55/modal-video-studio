@@ -9,6 +9,7 @@ from pathlib import Path
 
 from gpu.workflow import COMFY_COMMIT, FP8_MODEL, TURBO_LORA, model_files
 from gpu.options import FP8, TURBO
+from gpu.image_workflow import IMAGE_WORKFLOW, H3_IMAGE_WORKFLOW, IMAGE_MODEL, H3_IMAGE_MODEL
 
 MANIFEST = "model-manifest.json"
 IMAGE_REVISION = "94d47a468ec820d29a5dc09d4642539d76d49542"
@@ -16,6 +17,12 @@ IMAGE_FILES = (
     ("diffusion_models/z_image_bf16.safetensors", 12309866400),
     ("text_encoders/qwen_3_4b.safetensors", 8044982048),
     ("vae/ae.safetensors", 335304388),
+)
+H3_IMAGE_REVISION = "bacff39403ac8e4a4cb6e34d5a130455b3da3bf2"
+H3_IMAGE_FILES = (
+    ("diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors", 20979314802),
+    ("text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", 27141342152),
+    ("vae/minimax_h3_image_vae_fp16.safetensors", 1168505312),
 )
 ACCELERATED_FILES = (
     (FP8, "Comfy-Org/MiniMax-H3", "54472221d27c695fca9621b0c3ed52f06c4af707",
@@ -51,21 +58,27 @@ def validate_safetensors(path: Path, expected_size: int) -> None:
         raise RuntimeError(f"模型数据区长度不符：{path.name}")
 
 
-def image_weights(root: Path, *, prepare: bool = False) -> dict:
+def image_weights(root: Path, workflow: str = IMAGE_WORKFLOW, *, prepare: bool = False) -> dict:
+    if workflow == IMAGE_WORKFLOW:
+        selected, repo, revision, prefix, model = IMAGE_FILES, "Comfy-Org/z_image", IMAGE_REVISION, "split_files/", IMAGE_MODEL
+    elif workflow == H3_IMAGE_WORKFLOW:
+        selected, repo, revision, prefix, model = H3_IMAGE_FILES, "Comfy-Org/MiniMax-H3-Image", H3_IMAGE_REVISION, "", H3_IMAGE_MODEL
+    else:
+        raise ValueError("生图工作流无效")
     files = []
-    for filename, size in IMAGE_FILES:
+    for filename, size in selected:
         target = root / "models" / filename
         if prepare and not target.is_file():
             from huggingface_hub import hf_hub_download
             downloaded = Path(hf_hub_download(
-                "Comfy-Org/z_image", "split_files/" + filename,
-                revision=IMAGE_REVISION, local_dir=root / "z-image",
+                repo, prefix + filename,
+                revision=revision, local_dir=root / workflow,
             ))
             target.parent.mkdir(parents=True, exist_ok=True)
             downloaded.replace(target)
         validate_safetensors(target, size)
-        files.append({"filename": filename, "revision": IMAGE_REVISION, "size": size})
-    return {"ready": True, "model": "Z-Image", "files": files}
+        files.append({"filename": filename, "revision": revision, "size": size})
+    return {"ready": True, "model": model, "files": files}
 
 
 def prepare_model_cache(root: Path, include_fast: bool = False, refresh: bool = False, include_reference: bool = False) -> dict:

@@ -297,7 +297,7 @@ button svg, a svg { flex-shrink: 0; }
 .detail-heading h2 { font-size: 21px; margin: 9px 0 0; font-weight: 550; color: #696864; }
 .detail-video { width: calc(100% - 56px); max-height: 420px; aspect-ratio: 16/9; background: #262521; margin: 0 28px; border-radius: 8px; }
 .detail-image { object-fit: contain; }
-.work-use-image { padding: 0 16px 12px; }
+.work-use-image { display: flex; flex-wrap: wrap; gap: 12px; padding: 0 16px 12px; }
 .detail-placeholder { margin: 0 28px; min-height: 240px; padding: 32px; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #f5f4f0; border-radius: 8px; color: #878682; }
 .detail-placeholder h3 { color: #71706c; font-size: 16px; font-weight: 500; margin: 17px 0 7px; }
 .detail-placeholder p { max-width: 520px; margin: 0; text-align: center; font-size: 13px; line-height: 1.9; color: #858480; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -314,7 +314,7 @@ button svg, a svg { flex-shrink: 0; }
 .result-panel .detail-properties { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .detail-properties dt { color: #8c8b87; font-size: 11px; margin-bottom: 7px; }
 .detail-properties dd { color: #72716d; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
-.detail-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .detail-actions .primary-button, .detail-actions .secondary-button { font-size: 12px; min-height: 39px; }
 .delete-dialog { padding: 34px 28px 28px; }
 .delete-icon { width: 49px; height: 49px; display: grid; place-items: center; border-radius: 12px; background: #faeee4; color: #b27f5e; margin-bottom: 19px; }

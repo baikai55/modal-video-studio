@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
-from gpu.image_workflow import IMAGE_MODE, IMAGE_PRESETS, IMAGE_WORKFLOW
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -95,7 +95,7 @@ class ShareKeyPatchBody(BaseModel):
 class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=2000)
-    preset_id: Literal["preview", "standard", "hd", "fullhd", "portrait-preview", "portrait-standard", "portrait-hd", "portrait-fullhd", "square", "image-square", "image-portrait", "image-landscape"]
+    preset_id: str = Field(min_length=1, max_length=40)
     workflow: str = ORIGINAL
     gpu: str | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)] = DEFAULT_DURATION_SECONDS
@@ -103,7 +103,7 @@ class JobBody(BaseModel):
     input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     mode: GenerationMode | None = None
     end_input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
-    reference_image_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(default_factory=list, max_length=MAX_REFERENCE_IMAGES)
+    reference_image_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(default_factory=list, max_length=MAX_IMAGE_REFERENCE_IMAGES)
     reference_video_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     reference_video_use_audio: StrictBool = False
 
@@ -112,11 +112,11 @@ class JobBody(BaseModel):
         self.mode = self.mode or ("image" if self.input_id else "text")
         validate_workflow(self.workflow, self.mode)
         validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id)
-        presets = IMAGE_PRESETS if self.mode == IMAGE_MODE else PRESETS
+        presets = image_presets(self.workflow) if self.mode in IMAGE_MODES else PRESETS
         if not any(preset["id"] == self.preset_id for preset in presets):
             raise ValueError("生成规格与生成方式不匹配，请重新选择")
-        if self.mode == IMAGE_MODE and self.duration_seconds != DEFAULT_DURATION_SECONDS:
-            raise ValueError("文生图不支持视频时长")
+        if self.mode in IMAGE_MODES and self.duration_seconds != DEFAULT_DURATION_SECONDS:
+            raise ValueError("生图不支持视频时长")
         if self.reference_video_use_audio and (self.mode not in REFERENCE_MODES or not self.reference_video_id):
             raise ValueError("原声参考需要选择含声音的参考视频")
         return self
@@ -424,15 +424,17 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     def presets():
         workflows = []
         for key, label in WORKFLOWS.items():
-            if key not in {ORIGINAL, IMAGE_WORKFLOW} and not settings.sage_image_id:
+            if key not in {ORIGINAL, *IMAGE_WORKFLOWS} and not settings.sage_image_id:
                 continue
             modes = [mode for mode in ALL_MODES if mode != IMAGE_MODE]
             if key == IMAGE_WORKFLOW:
                 modes = [IMAGE_MODE]
+            elif key == H3_IMAGE_WORKFLOW:
+                modes = sorted(IMAGE_MODES)
             elif key in REFERENCE_WORKFLOWS:
                 modes = sorted(REFERENCE_MODES)
             workflows.append({"id": key, "label": label, "modes": modes})
-        return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "model": settings.model, "workflows": workflows,
+        return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "h3_image_presets": H3_IMAGE_PRESETS, "model": settings.model, "workflows": workflows,
                 "gpus": settings.selectable_gpus, "default_gpu": settings.gpu}
 
     @app.get("/api/usage", dependencies=admin)
@@ -575,15 +577,17 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     def create_job(body: JobBody, identity: dict = Depends(require_auth)):
         if not provider.configured():
             raise HTTPException(503, "Modal 尚未配置，暂时不能提交生成")
-        is_image = body.mode == IMAGE_MODE
-        presets = IMAGE_PRESETS if is_image else PRESETS
+        is_image = body.mode in IMAGE_MODES
+        presets = image_presets(body.workflow) if is_image else PRESETS
         preset = next(preset for preset in presets if preset["id"] == body.preset_id)
         gpu = settings.gpu if body.gpu is None else body.gpu
         if gpu not in settings.selectable_gpus:
             raise HTTPException(422, "请选择可用显卡")
         if is_image and gpu not in {"L40S", "H100"}:
-            raise HTTPException(422, "文生图仅支持 L40S 或 H100")
-        if body.workflow not in {ORIGINAL, IMAGE_WORKFLOW} and (not settings.sage_image_id or gpu not in {"L40S", "H100"}):
+            raise HTTPException(422, "生图仅支持 L40S 或 H100")
+        if body.workflow == H3_IMAGE_WORKFLOW and gpu != "H100":
+            raise HTTPException(422, "H3-Image 需要 H100 显卡")
+        if body.workflow not in {ORIGINAL, *IMAGE_WORKFLOWS} and (not settings.sage_image_id or gpu not in {"L40S", "H100"}):
             raise HTTPException(422, "该加速工作流需要已部署 SageAttention 的 L40S 或 H100")
         job_id = uuid.uuid4().hex
         seed = body.seed if body.seed is not None else secrets.randbelow(2147483648)
@@ -709,7 +713,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
 
     def output_file(job_id: str, identity: dict, *, image: bool) -> Path:
         row = get_job_or_404(job_id, identity)
-        if (row["mode"] == IMAGE_MODE) != image:
+        if (row["mode"] in IMAGE_MODES) != image:
             raise HTTPException(404, "未找到该类型的作品")
         if row["status"] != "succeeded" or not row["output_path"]:
             raise HTTPException(409, "作品尚未生成完成")
@@ -739,10 +743,10 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     @app.get("/api/jobs/{job_id}/download", dependencies=auth)
     def download_video(job_id: str, identity: dict = Depends(require_auth)):
         row = get_job_or_404(job_id, identity)
-        is_image = row["mode"] == IMAGE_MODE
+        is_image = row["mode"] in IMAGE_MODES
         return FileResponse(output_file(job_id, identity, image=is_image),
                             media_type="image/png" if is_image else "video/mp4",
-                            filename=f"z-image-{job_id[:8]}.png" if is_image else f"h3-{job_id[:8]}.mp4")
+                            filename=f"{row['workflow']}-{job_id[:8]}.png" if is_image else f"h3-{job_id[:8]}.mp4")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def frontend(full_path: str):

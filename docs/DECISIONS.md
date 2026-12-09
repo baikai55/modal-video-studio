@@ -55,3 +55,7 @@
 35. 2026-12-09，用户确认生图使用独立模型，并从生成记录选择图片转用于视频。采用通义开源 Z-Image 基础版 BF16，固定30步、CFG4、res_multistep/simple、AuraFlow shift3，负向描述为空。根据官方人物画质、风格和多样性定位选型，实际审美效果待用户查看样片。生图提供1024×1024、768×1344、1344×768三档，mode为text-image、workflow为z-image，结果为PNG。沿用现有任务mode字段、单执行器、分享Key权限、用量台账与作品配额。Z-Image与H3在同一VideoWorker按任务切换，停止旧ComfyUI进程后加载所需模型。权重固定Comfy-Org/z_image revision 94d47a468ec820d29a5dc09d4642539d76d49542，由Modal CPU函数prepare_image_models准备并保存到现有模型卷。生图选用现有ComfyUI内置节点，链路没有额外关键词审核，官方资料未保证模型完全无审查。
 
 36. 生成图“用这张图生成视频”接口在校验成功状态和访问权限后，为当前身份复制独立的上传素材。前端将其带入首帧图生，用户填写动作描述并手动提交。图片作品删除和视频输入素材各有独立生命周期，图片与视频共用现有生成记录、恢复取回和下载能力。部署结果、L40S人像实测及H100生图验证边界由STATE记录。
+
+37. 2026-12-09，用户选择 H100 与 H3-Image INT8 ConvRot，并确认已有向朋友开放的书面授权。采用 Comfy-Org/MiniMax-H3-Image 固定 revision bacff39403ac8e4a4cb6e34d5a130455b3da3bf2，包含 INT8 DiT、INT8 Qwen3-VL-32B 和 FP16 VAE；固定 Euler/simple/6 步/CFG1，直接使用用户提示词，不加载提示词扩写模型。新增 image-edit 模式及 h3-image 工作流，支持 1–16 张图，视频模式继续最多 4 张；沿用已有 SQLite 字段、权限、单队列、恢复取回和计价。
+
+38. 原固定 ComfyUI 为 0.44，不支持 MiniMaxH3ImageConditioning。H3-Image 使用 0.45.0 固定 commit 989d93d0d968e704c589ce0146bb18c77f6b50cc 的独立源码目录；两版共用 GPU 镜像中已有 Torch 与依赖，直接构建 API 图。保留原版本用于现有视频与 Z-Image，同一个 VideoWorker 按任务切换进程，不新增服务或并行执行器。两套图片模型各提供 11 档尺寸。生成图复制为独立素材后，用户明确选择作视频参考、作首帧或编辑图片，再手动提交。

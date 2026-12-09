@@ -1,7 +1,7 @@
 import { CircleAlert, Film, ImagePlus, LoaderCircle, Plus, RefreshCw, Volume2, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { errorMessage, uploadMedia } from './api';
-import { isReferenceMode, jobMaterials } from './generation-modes';
+import { isReferenceMode, jobMaterials, referenceImageLimit } from './generation-modes';
 import type { GenerationMode, Job, MaterialSelection, Upload } from './types';
 import './references.css';
 
@@ -18,6 +18,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
   const activeUpload = useRef<AbortController | null>(null);
   const previewUrl = useRef<string | null>(null);
   const mounted = useRef(true);
+  const referenceLimit = referenceImageLimit(mode);
 
   useEffect(() => {
     mounted.current = true;
@@ -35,7 +36,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
     setError('');
     const video = target === 'video';
     if (target !== 'images' && files.length > 1) { setError('这个位置一次只能选择一个素材。'); return; }
-    if (target === 'images' && files.length + value.images.length > 4) { setError(`最多 4 张参考图，目前还能添加 ${4 - value.images.length} 张。`); return; }
+    if (target === 'images' && files.length + value.images.length > referenceLimit) { setError(`最多 ${referenceLimit} 张参考图，目前还能添加 ${referenceLimit - value.images.length} 张。`); return; }
     for (const file of files) {
       const validType = video
         ? ['video/mp4', 'video/quicktime', 'video/webm'].includes(file.type) || /\.(mp4|mov|webm)$/i.test(file.name)
@@ -98,13 +99,14 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
       {card('input', '起始画面', value.input)}
       {mode === 'keyframes' && card('end', '结束画面', value.end)}
     </div>}
-    {isReferenceMode(mode) && <>
-      <div className="material-section-label"><span>参考图片</span><span>{value.images.length} / 4 张</span></div>
+    {(isReferenceMode(mode) || mode === 'image-edit') && <>
+      <div className="material-section-label"><span>参考图片</span><span>{value.images.length} / {referenceLimit} 张</span></div>
       <div className="material-grid">
-        {value.images.map((upload, index) => card(index, `参考图 ${index + 1}${index === 0 && mode !== 'reference' ? ' · 人物外貌' : ''}`, upload, `<Picture ${index + 1}>`))}
-        {value.images.length < 4 && card('images', '添加参考图片', null, undefined, true)}
+        {value.images.map((upload, index) => card(index, `参考图 ${index + 1}${index === 0 && mode === 'image-edit' ? ' · 待编辑画面' : index === 0 && mode !== 'reference' ? ' · 人物外貌' : ''}`, upload, `<Picture ${index + 1}>`))}
+        {value.images.length < referenceLimit && card('images', '添加参考图片', null, undefined, true)}
       </div>
       <p className="material-hint">点击图片标签可插入描述。移除图片后编号会前移，请检查描述中的指代。</p>
+      {isReferenceMode(mode) && <>
       {card('video', `参考视频 1${mode === 'reference' ? ' · 可选' : ' · 动作与场景'}`, value.video, '<Video 1>')}
       {value.video && <div className="video-audio-option">
         <label><input type="checkbox" checked={value.video.has_audio === true && value.useVideoAudio} disabled={busy || value.video.has_audio !== true}
@@ -116,6 +118,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
         </> : <p>{value.video.has_audio === false ? '这段视频没有音轨，只能参考画面。' : '这段视频的音轨信息未记录，重新上传后可确认是否支持声音参考。'}</p>}
       </div>}
       <p className="material-hint">MP4 / MOV / WebM，2–5.2 秒，不超过 50 MiB。上传后统一为 24fps、最长边 960 像素；带音轨的视频可选择同时参考声音。成片时长使用下方填写的秒数。</p>
+      </>}
     </>}
     <p className="material-hint">图片支持 JPG / PNG / WebP，每张不超过 10 MiB。</p>
     {error && <div className="form-error" role="alert"><CircleAlert size={15} /><span>{error}</span></div>}

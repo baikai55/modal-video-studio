@@ -141,6 +141,20 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 生图链路没有额外关键词审核。官方资料未保证模型完全无审查，模型对具体内容的表现须以实际结果为准。
 
+## H3-Image 模型缓存与运行
+
+使用公开 `Comfy-Org/MiniMax-H3-Image` 固定 revision `bacff39403ac8e4a4cb6e34d5a130455b3da3bf2` 的 INT8 ConvRot 扩散模型、INT8 ConvRot Qwen3-VL-32B 文本编码器和 FP16 图片 VAE，三份文件合计 49.29 GB（约 45.9 GiB）。文件大小不能直接视为推理峰值显存。
+
+```powershell
+.\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_image_models --workflow h3-image
+```
+
+`workflow="h3-image"` 仅支持 H100，文生图使用 `mode="text-image"`，图片参考与编辑使用 `mode="image-edit"`，最多 16 张参考图。固定 Euler / simple / 6 步 / CFG 1，不加载提示词扩写模型；参考图按顺序对应 `<Picture 1>` 等标签。提供约 4 MP 和原生约 16 MP 的尺寸，具体见根目录 README。
+
+原 H3 视频与 Z-Image 保留 ComfyUI `1332fabfcc507aa7c548cd5152071ed494c207e8`；H3-Image 使用独立目录中的 ComfyUI 0.45.0，固定 commit `989d93d0d968e704c589ce0146bb18c77f6b50cc`。同一 GPU 运行镜像包含两份源码，共用已有 Torch 与依赖；两版 requirements 仅工作流模板包版本不同，此处直接构建 API 图，无需新增模板包。仍使用同一个 `VideoWorker`，一次只启动一个 ComfyUI 进程，切模型时先停止原进程。
+
+官方资料：[模型卡](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image)、[ComfyUI 教程](https://docs.comfy.org/tutorials/image/minimax/minimax-h3-image)、[许可](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE)。用户已确认有向朋友开放所需的书面授权。官方速度描述不代表本项目 H100 实测；当前验收范围以 `docs/STATE.md` 为准。
+
 ## 按任务选择显卡与加速工作流
 
 网站当前提供L40S和H100。默认部署仍为L40S，H100任务由后端通过`VideoWorker.with_options(gpu="H100!", cpu=4, memory=65536)`选择，CPU/内存实际取网站配置。`MODAL_GPU_TYPE`仍只接受L40S或A100-80GB；不要把H100填入此部署变量。任务按网站单执行器依次提交。

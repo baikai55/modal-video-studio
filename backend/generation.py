@@ -4,11 +4,11 @@ import json
 import re
 from typing import Literal
 
-from gpu.image_workflow import IMAGE_MODE, IMAGE_MODEL
+from gpu.image_workflow import IMAGE_MODE, IMAGE_EDIT_MODE, IMAGE_MODES, IMAGE_MODEL, H3_IMAGE_MODEL, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES
 
-GenerationMode = Literal["text", "image", "keyframes", "reference", "motion", "edit", "text-image"]
+GenerationMode = Literal["text", "image", "keyframes", "reference", "motion", "edit", "text-image", "image-edit"]
 REFERENCE_MODES = {"reference", "motion", "edit"}
-MODES = {"text", "image", "keyframes", IMAGE_MODE, *REFERENCE_MODES}
+MODES = {"text", "image", "keyframes", *IMAGE_MODES, *REFERENCE_MODES}
 MAX_REFERENCE_IMAGES = 4
 UPLOAD_ID = re.compile(r"^[a-f0-9]{32}$")
 MIN_DURATION_SECONDS = 5
@@ -24,7 +24,9 @@ def frames_for_duration(seconds: int) -> int:
     return requested + (FRAME_OFFSET - requested) % FRAME_INTERVAL
 
 
-def model_for_mode(mode: str) -> str:
+def model_for_mode(mode: str, workflow: str = "original") -> str:
+    if mode == IMAGE_EDIT_MODE or workflow == H3_IMAGE_WORKFLOW:
+        return H3_IMAGE_MODEL
     if mode == IMAGE_MODE:
         return IMAGE_MODEL
     return "MiniMax H3 Ref2VA" if mode in REFERENCE_MODES else "MiniMax H3 FL2VA"
@@ -50,10 +52,13 @@ def validate_selection(mode: str, input_id: str | None, end_input_id: str | None
         raise ValueError("素材编号无效")
     if len(ids) != len(set(ids)):
         raise ValueError("同一任务不能重复选择相同素材")
-    if mode not in MODES or len(references) > MAX_REFERENCE_IMAGES:
+    reference_limit = MAX_IMAGE_REFERENCE_IMAGES if mode == IMAGE_EDIT_MODE else MAX_REFERENCE_IMAGES
+    if mode not in MODES or len(references) > reference_limit:
         raise ValueError("生成方式或参考图片数量无效")
     if mode in {"text", IMAGE_MODE}:
         valid = not ids
+    elif mode == IMAGE_EDIT_MODE:
+        valid = not input_id and not end_input_id and not video_id and 1 <= len(references) <= reference_limit
     elif mode == "image":
         valid = bool(input_id) and not end_input_id and not references and not video_id
     elif mode == "keyframes":

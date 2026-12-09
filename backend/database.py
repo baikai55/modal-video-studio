@@ -10,7 +10,7 @@ from typing import Iterator
 from .config import Settings
 from .measurements import clean_metrics
 from .generation import model_for_mode, reference_ids, selected_uploads
-from gpu.image_workflow import IMAGE_MODE
+from gpu.image_workflow import IMAGE_MODES
 from gpu.options import WORKFLOWS, ORIGINAL
 
 
@@ -135,7 +135,7 @@ class Database:
                 started_at=excluded.started_at, completed_at=excluded.completed_at,
                 period_at=excluded.period_at, metrics=excluded.metrics""",
             (row["id"], row["status"], row["created_at"], row["started_at"], row["completed_at"],
-             period_at, row["preset_id"], model_for_mode(dict(row).get("mode") or "text"), gpu, json.dumps(metrics) if metrics else None,
+             period_at, row["preset_id"], model_for_mode(dict(row).get("mode") or "text", dict(row).get("workflow", ORIGINAL)), gpu, json.dumps(metrics) if metrics else None,
              pricing),
         )
 
@@ -208,13 +208,13 @@ def public_job(row: dict) -> dict:
     result["reference_video_use_audio"] = bool(row.get("reference_video_use_audio", False))
     result["reference_video_has_audio"] = bool(row.get("reference_video_has_audio", False))
     result["can_recover"] = row["status"] == "failed" and bool(row.get("call_id"))
-    result["model"] = model_for_mode(result["mode"])
+    result["model"] = model_for_mode(result["mode"], row.get("workflow", ORIGINAL))
     result["gpu"] = row.get("gpu")
     result["workflow"] = row.get("workflow", ORIGINAL)
     result["workflow_label"] = WORKFLOWS[result["workflow"]]
     result["is_benchmark"] = bool(row.get("is_benchmark"))
     done = row["status"] == "succeeded"
-    is_image = result["mode"] == IMAGE_MODE
+    is_image = result["mode"] in IMAGE_MODES
     result["output_type"] = "image" if is_image else "video"
     result["image_url"] = f"/api/jobs/{row['id']}/image" if done and is_image else None
     result["video_url"] = f"/api/jobs/{row['id']}/video" if done and not is_image else None

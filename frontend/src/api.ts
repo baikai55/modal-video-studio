@@ -8,11 +8,23 @@ export class ApiError extends Error {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 30_000;
+const FORM_REQUEST_TIMEOUT_MS = 120_000;
+const READ_REQUEST_LABELS: Record<string, string> = {
+  '/auth/session': '登录状态',
+  '/status': '服务状态',
+  '/presets': '生成规格',
+  '/jobs': '作品列表',
+  '/usage': '用量记录',
+  '/usage/billing': '账单数据',
+  '/share-keys': '分享管理',
+};
+
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   const timeoutController = new AbortController();
-  const timeout = window.setTimeout(() => timeoutController.abort(), options.body instanceof FormData ? 120_000 : 30_000);
+  const timeout = window.setTimeout(() => timeoutController.abort(), options.body instanceof FormData ? FORM_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
@@ -25,6 +37,11 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       if (options.signal?.aborted) throw error;
+      const method = (options.method || 'GET').toUpperCase();
+      if (method === 'GET' || method === 'HEAD') {
+        const label = READ_REQUEST_LABELS[path.split('?')[0]] || '页面数据';
+        throw new ApiError(`${label}读取超时，请检查网络后重试。`, 0);
+      }
       throw new ApiError('请求超时。请先刷新任务列表确认结果，再继续操作。', 0);
     }
     throw new ApiError('暂时连接不到服务器，请检查网络后重试。', 0);

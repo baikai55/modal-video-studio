@@ -2,7 +2,7 @@
 
 默认使用 **MiniMax H3 基础 FL2VA / Ref2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生、单张首帧图生和首尾帧使用官方 `MiniMaxH3ImageToVideo`；多图参考、动作迁移和视频编辑使用官方 `MiniMaxH3ReferenceToVideo`。输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
 
-文生图使用通义开源 **Z-Image 基础版 BF16**，固定 30 步、CFG 4、`res_multistep` / `simple`、AuraFlow shift 3，负向描述为空。使用现有 ComfyUI 内置节点，提示词原样传入。提供 1024×1024、768×1344、1344×768 三档，每条生成一张 PNG。人物审美依据官方模型定位选型，真实生成、部署及显卡实测范围见 `docs/STATE.md`。[官方模型说明](https://huggingface.co/Tongyi-MAI/Z-Image) · [ComfyUI 官方工作流](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image.json)
+文生图使用通义开源 **Z-Image 基础版 BF16**，固定 30 步、CFG 4、`res_multistep` / `simple`、AuraFlow shift 3，负向描述为空。图片编辑接单图 img2img：LoadImage → ImageScale → VAEEncode → 原采样器，denoise 固定 0.55，不是多图指令编辑。使用现有 ComfyUI 内置节点，提示词原样传入。两套生图模型接受服务端解析后的具体 width/height，自动、8 种比例、自定义尺寸规则见根目录 README；每条生成一张 PNG。真实生成、部署及显卡实测范围见 `docs/STATE.md`。[官方模型说明](https://huggingface.co/Tongyi-MAI/Z-Image) · [ComfyUI 官方工作流](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image.json)
 
 六种生成模式与可选原声参考已实现并上线。首尾帧、Ref2VA 两图＋视频＋配对声音各完成一条 768×512 真实 GPU 预览验收。2026-12-02追加L40S、H100各五种Ref2VA工作流的1344×768、243帧对照；声音相似度、每种参考模式的独立质量评估、新增竖屏/方形/1080p及15秒生成尚未验收。验收素材、成片观察及边界见 `docs/STATE.md`。
 

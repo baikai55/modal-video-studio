@@ -25,10 +25,8 @@ def frames_for_duration(seconds: int) -> int:
 
 
 def model_for_mode(mode: str, workflow: str = "original") -> str:
-    if mode == IMAGE_EDIT_MODE or workflow == H3_IMAGE_WORKFLOW:
-        return H3_IMAGE_MODEL
-    if mode == IMAGE_MODE:
-        return IMAGE_MODEL
+    if mode in IMAGE_MODES:
+        return H3_IMAGE_MODEL if workflow == H3_IMAGE_WORKFLOW else IMAGE_MODEL
     return "MiniMax H3 Ref2VA" if mode in REFERENCE_MODES else "MiniMax H3 FL2VA"
 
 
@@ -46,13 +44,13 @@ def selected_uploads(row: dict) -> list[tuple[str, str]]:
 
 
 def validate_selection(mode: str, input_id: str | None, end_input_id: str | None,
-                       references: list[str], video_id: str | None) -> None:
+                       references: list[str], video_id: str | None, *, workflow: str = "original") -> None:
     ids = [value for value in [input_id, end_input_id, *references, video_id] if value is not None]
     if any(not isinstance(value, str) or not UPLOAD_ID.fullmatch(value) for value in ids):
         raise ValueError("素材编号无效")
     if len(ids) != len(set(ids)):
         raise ValueError("同一任务不能重复选择相同素材")
-    reference_limit = MAX_IMAGE_REFERENCE_IMAGES if mode == IMAGE_EDIT_MODE else MAX_REFERENCE_IMAGES
+    reference_limit = (1 if workflow == "z-image" else MAX_IMAGE_REFERENCE_IMAGES) if mode == IMAGE_EDIT_MODE else MAX_REFERENCE_IMAGES
     if mode not in MODES or len(references) > reference_limit:
         raise ValueError("生成方式或参考图片数量无效")
     if mode in {"text", IMAGE_MODE}:

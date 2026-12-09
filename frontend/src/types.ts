@@ -56,6 +56,12 @@ export interface Preset {
   description: string;
 }
 
+export interface ImageSizeOptions {
+  alignment: number; min_pixels: number; max_pixels: number; max_side: number; max_ratio: number; default_size: number;
+  levels: string[]; ratios: string[];
+  sizes: Record<string, Record<string, { width: number; height: number }>>;
+}
+
 export interface StudioStatus {
   provider: 'modal' | 'fake';
   configured: boolean;

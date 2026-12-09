@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
-from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, validate_image_size, auto_image_size
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -96,6 +96,8 @@ class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=2000)
     preset_id: str = Field(min_length=1, max_length=40)
+    width: StrictInt | None = None
+    height: StrictInt | None = None
     workflow: str = ORIGINAL
     gpu: str | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)] = DEFAULT_DURATION_SECONDS
@@ -111,9 +113,13 @@ class JobBody(BaseModel):
     def matching_inputs(self):
         self.mode = self.mode or ("image" if self.input_id else "text")
         validate_workflow(self.workflow, self.mode)
-        validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id)
+        validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id, workflow=self.workflow)
         presets = image_presets(self.workflow) if self.mode in IMAGE_MODES else PRESETS
-        if not any(preset["id"] == self.preset_id for preset in presets):
+        if self.mode in IMAGE_MODES and self.preset_id == "image-custom":
+            validate_image_size(self.workflow, self.width, self.height)
+        elif self.width is not None or self.height is not None:
+            raise ValueError("只有自定义图片尺寸可以提交宽高")
+        elif not (self.mode in IMAGE_MODES and self.preset_id == "image-auto") and not any(preset["id"] == self.preset_id for preset in presets):
             raise ValueError("生成规格与生成方式不匹配，请重新选择")
         if self.mode in IMAGE_MODES and self.duration_seconds != DEFAULT_DURATION_SECONDS:
             raise ValueError("生图不支持视频时长")
@@ -427,14 +433,13 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             if key not in {ORIGINAL, *IMAGE_WORKFLOWS} and not settings.sage_image_id:
                 continue
             modes = [mode for mode in ALL_MODES if mode != IMAGE_MODE]
-            if key == IMAGE_WORKFLOW:
-                modes = [IMAGE_MODE]
-            elif key == H3_IMAGE_WORKFLOW:
+            if key in IMAGE_WORKFLOWS:
                 modes = sorted(IMAGE_MODES)
             elif key in REFERENCE_WORKFLOWS:
                 modes = sorted(REFERENCE_MODES)
             workflows.append({"id": key, "label": label, "modes": modes})
-        return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "h3_image_presets": H3_IMAGE_PRESETS, "model": settings.model, "workflows": workflows,
+        return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "h3_image_presets": H3_IMAGE_PRESETS,
+                "image_size_options": {key: image_size_options(key) for key in IMAGE_WORKFLOWS}, "model": settings.model, "workflows": workflows,
                 "gpus": settings.selectable_gpus, "default_gpu": settings.gpu}
 
     @app.get("/api/usage", dependencies=admin)
@@ -579,7 +584,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             raise HTTPException(503, "Modal 尚未配置，暂时不能提交生成")
         is_image = body.mode in IMAGE_MODES
         presets = image_presets(body.workflow) if is_image else PRESETS
-        preset = next(preset for preset in presets if preset["id"] == body.preset_id)
+        preset = None if is_image and body.preset_id in {"image-auto", "image-custom"} else next(preset for preset in presets if preset["id"] == body.preset_id)
         gpu = settings.gpu if body.gpu is None else body.gpu
         if gpu not in settings.selectable_gpus:
             raise HTTPException(422, "请选择可用显卡")
@@ -597,14 +602,24 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             queued = connection.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
             if queued >= settings.max_queue:
                 raise HTTPException(429, "队列已满，请等待现有任务完成后再提交")
+            first_reference_size = None
             for upload_id, kind in selected_uploads(body.model_dump()):
-                upload = connection.execute("SELECT kind,path,has_audio,share_key_id FROM uploads WHERE id=?", (upload_id,)).fetchone()
+                upload = connection.execute("SELECT kind,path,has_audio,share_key_id,width,height FROM uploads WHERE id=?", (upload_id,)).fetchone()
                 if not upload or not can_access(upload, identity) or not safe_file(settings.data_dir, upload["path"]).is_file():
                     raise HTTPException(404, "输入素材不存在，请重新上传")
                 if upload["kind"] != kind:
                     raise HTTPException(422, "素材类型不匹配，请在图片位置选择图片、视频位置选择视频")
                 if kind == "video" and body.reference_video_use_audio and not upload["has_audio"]:
                     raise HTTPException(422, "参考视频没有音轨，请关闭原声参考或上传含声音的视频")
+                if body.reference_image_ids and upload_id == body.reference_image_ids[0]:
+                    first_reference_size = (upload["width"], upload["height"])
+            if preset is None:
+                try:
+                    width, height = auto_image_size(body.workflow, first_reference_size) if body.preset_id == "image-auto" else (body.width, body.height)
+                    validate_image_size(body.workflow, width, height)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from None
+                preset = {"width": width, "height": height, "fps": 1}
             connection.execute(
                 """INSERT INTO jobs(id,status,prompt,preset_id,seed,input_id,created_at,width,height,num_frames,fps,
                 mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id,workflow,gpu)

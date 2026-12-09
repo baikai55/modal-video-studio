@@ -1,4 +1,4 @@
-import type { GenerationMode, Job, MaterialSelection, Upload } from './types';
+import type { GenerationMode, ImageSizeOptions, Job, MaterialSelection, Upload } from './types';
 
 export const MIN_DURATION_SECONDS = 5;
 export const MAX_DURATION_SECONDS = 15;
@@ -13,7 +13,7 @@ export function framesForDuration(seconds: number): number {
 
 export const modes: { id: GenerationMode; label: string; description: string; example: string }[] = [
   { id: 'text-image', label: '文生图', description: '选择 Z-Image 或 H3-Image 生成图片。作品可继续编辑，也可作为视频参考图或首帧。', example: '一位二十五岁的中国女性，穿米白色针织衫，黑色长发自然披肩，站在午后窗边，神情放松。柔和的侧光照亮面部，肤质真实，背景简洁，半身人像摄影，暖色调。' },
-  { id: 'image-edit', label: '图片参考 / 编辑', description: '使用 H3-Image 编辑或组合 1–16 张图片。图 1 提供原画面，其余图片可参考人物、服装、场景和物品。', example: '保留 <Picture 1> 中人物的面部、发型、姿势和米白色针织衫，将背景换成 <Picture 2> 中的花园。目标画面是自然光下的半身人像，人物清晰，背景柔和虚化，光线方向和人物相符。' },
+  { id: 'image-edit', label: '图片参考 / 编辑', description: '选择 Z-Image 单图重绘，或 H3-Image 多图参考与编辑。', example: '保留原图中人物的面部、发型、姿势和米白色针织衫，将背景换成夏日花园。目标画面是自然光下的半身人像，人物清晰，背景柔和虚化，光线方向和人物相符。' },
   { id: 'text', label: '文生视频', description: '从文字开始，描述画面、动作、镜头和声音。', example: '雨后的江南街巷，灯笼始终亮着暖光。镜头平稳向石桥推进，两侧门柱逐渐移出画面，湿润石板映出灯光。伴随轻柔雨声与远处的流水声。' },
   { id: 'image', label: '首帧图生', description: '把图片作为视频第一帧，延续画面的动作。希望开场重新构图时，请选“图片参考”。', example: '从这张画面开始，镜头缓缓向前推进，近处物体向画面两侧移动，远处景物逐渐变大。保持照明稳定，主体自然运动，伴随轻柔环境声。' },
   { id: 'keyframes', label: '首尾帧', description: '分别给出起始和结束画面，描述中间的自然过渡。', example: '从起始画面自然过渡到结束画面。主体连贯地向前移动，镜头平稳跟随，动作速度均匀，照明保持稳定，配合场景中的自然环境声。' },
@@ -30,8 +30,8 @@ export function isImageMode(mode: GenerationMode) {
   return mode === 'text-image' || mode === 'image-edit';
 }
 
-export function referenceImageLimit(mode: GenerationMode) {
-  return mode === 'image-edit' ? 16 : 4;
+export function referenceImageLimit(mode: GenerationMode, workflow = 'h3-image') {
+  return mode === 'image-edit' ? workflow === 'z-image' ? 1 : 16 : 4;
 }
 
 export function modeInfo(mode: GenerationMode) {
@@ -39,7 +39,7 @@ export function modeInfo(mode: GenerationMode) {
 }
 
 export function modelForMode(mode: GenerationMode, workflow = 'z-image') {
-  if (isImageMode(mode)) return mode === 'image-edit' || workflow === 'h3-image' ? 'MiniMax H3-Image' : 'Z-Image';
+  if (isImageMode(mode)) return workflow === 'h3-image' ? 'MiniMax H3-Image' : 'Z-Image';
   return `MiniMax H3 · ${isReferenceMode(mode) ? 'Ref2VA' : 'FL2VA'}`;
 }
 
@@ -66,12 +66,32 @@ export function materialsFromJob(job: Job): MaterialSelection {
   };
 }
 
-export function materialError(mode: GenerationMode, materials: MaterialSelection): string {
+export function materialError(mode: GenerationMode, materials: MaterialSelection, workflow = 'h3-image'): string {
   if ((mode === 'image' || mode === 'keyframes') && !materials.input) return '请先上传起始画面。';
   if (mode === 'keyframes' && !materials.end) return '请再上传结束画面。';
   if ((isReferenceMode(mode) || mode === 'image-edit') && !materials.images.length) return '请至少上传一张参考图片。';
-  if ((isReferenceMode(mode) || mode === 'image-edit') && materials.images.length > referenceImageLimit(mode)) return `参考图片最多 ${referenceImageLimit(mode)} 张。`;
+  if ((isReferenceMode(mode) || mode === 'image-edit') && materials.images.length > referenceImageLimit(mode, workflow)) return `参考图片最多 ${referenceImageLimit(mode, workflow)} 张。`;
   if ((mode === 'motion' || mode === 'edit') && !materials.video) return '请上传一段参考视频，提供动作和场景。';
+  return '';
+}
+
+export function autoImageSize(workflow: string, options: ImageSizeOptions, source?: Upload) {
+  if (!source) return { width: options.default_size, height: options.default_size };
+  if (!source.width || !source.height) return { width: 0, height: 0 };
+  const shortEdge = Math.min(source.width, source.height);
+  const scale = workflow === 'h3-image' ? Math.min(Math.max(shortEdge, 1024), 2048) / shortEdge
+    : Math.min(1, Math.sqrt(options.max_pixels / (source.width * source.height)));
+  const align = (side: number) => (workflow === 'h3-image' ? Math.floor(side * scale / options.alignment + 0.5)
+    : Math.floor(side * scale / options.alignment)) * options.alignment;
+  return { width: align(source.width), height: align(source.height) };
+}
+
+export function imageSizeError(options: ImageSizeOptions, width: number, height: number): string {
+  if (![width, height].every(side => Number.isInteger(side) && side >= options.alignment && side <= options.max_side && side % options.alignment === 0)) {
+    return `宽高需为 ${options.alignment} 的倍数，且不超过 ${options.max_side} 像素。`;
+  }
+  if (Math.max(width, height) > options.max_ratio * Math.min(width, height)) return '图片宽高比不能超过 3:1。';
+  if (width * height < options.min_pixels || width * height > options.max_pixels) return `图片总像素需在 ${options.min_pixels.toLocaleString()}–${options.max_pixels.toLocaleString()} 之间。`;
   return '';
 }
 

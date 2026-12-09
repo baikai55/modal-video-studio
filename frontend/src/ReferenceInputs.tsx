@@ -8,8 +8,8 @@ import './references.css';
 type Target = 'input' | 'end' | 'video' | 'images' | number;
 type Pending = { target: Target; url: string; name: string; progress: number | null; kind: 'image' | 'video' };
 
-export default function ReferenceInputs({ mode, value, onChange, onBusyChange, onInsertTag, disabled }: {
-  mode: GenerationMode; value: MaterialSelection;
+export default function ReferenceInputs({ mode, workflow, value, onChange, onBusyChange, onInsertTag, disabled }: {
+  mode: GenerationMode; workflow: string; value: MaterialSelection;
   onChange: (value: MaterialSelection) => void; onBusyChange: (busy: boolean) => void;
   onInsertTag: (tag: string) => void; disabled: boolean;
 }) {
@@ -18,7 +18,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
   const activeUpload = useRef<AbortController | null>(null);
   const previewUrl = useRef<string | null>(null);
   const mounted = useRef(true);
-  const referenceLimit = referenceImageLimit(mode);
+  const referenceLimit = referenceImageLimit(mode, workflow);
 
   useEffect(() => {
     mounted.current = true;
@@ -29,7 +29,7 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
       previewUrl.current = null;
     };
   }, []);
-  useEffect(() => setError(''), [mode]);
+  useEffect(() => setError(''), [mode, workflow]);
 
   async function acceptFiles(files: File[], target: Target) {
     if (!files.length || disabled || activeUpload.current) return;
@@ -85,6 +85,12 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
     title={title} value={upload} kind={target === 'video' ? 'video' : 'image'} tag={tag}
     multiple={multiple} pending={pending?.target === target ? pending : null} disabled={busy}
     onChoose={files => void acceptFiles(files, target)} onInsertTag={onInsertTag}
+    onDimensions={(width, height) => {
+      if (!upload || upload.width > 0 && upload.height > 0) return;
+      const measured = { ...upload, width, height };
+      if (typeof target === 'number') onChange({ ...value, images: value.images.map((item, index) => index === target ? measured : item) });
+      else if (target === 'input' || target === 'end') onChange({ ...value, [target]: measured });
+    }}
     onCancel={() => activeUpload.current?.abort()}
     onRemove={() => {
       setError('');
@@ -125,10 +131,11 @@ export default function ReferenceInputs({ mode, value, onChange, onBusyChange, o
   </div>;
 }
 
-function MaterialCard({ title, value, kind, tag, multiple, pending, disabled, onChoose, onRemove, onCancel, onInsertTag }: {
+function MaterialCard({ title, value, kind, tag, multiple, pending, disabled, onChoose, onRemove, onCancel, onInsertTag, onDimensions }: {
   title: string; value: Upload | null; kind: 'image' | 'video'; tag?: string; multiple?: boolean;
   pending: Pending | null; disabled: boolean; onChoose: (files: File[]) => void;
   onRemove: () => void; onCancel: () => void; onInsertTag: (tag: string) => void;
+  onDimensions: (width: number, height: number) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -145,20 +152,27 @@ function MaterialCard({ title, value, kind, tag, multiple, pending, disabled, on
     <input ref={input} id={id} type="file" className="sr-only" multiple={multiple}
       accept={kind === 'video' ? '.mp4,.mov,.webm,video/mp4,video/quicktime,video/webm' : '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp'}
       disabled={disabled} onChange={event => { onChoose(Array.from(event.target.files || [])); event.target.value = ''; }} />
-    {preview ? <div className="material-preview"><MediaPreview value={preview} title={title} />{pending && <div className="material-upload-status" role="status"><LoaderCircle size={20} className="spin" /><span>{pending.progress === 100 ? '上传完成，正在校验处理…' : pending.progress === null ? '正在上传…' : `正在上传 ${pending.progress}%`}</span><span className="upload-filename">{pending.name}</span><button type="button" className="text-button" onClick={onCancel}>取消上传</button></div>}</div>
+    {preview ? <div className="material-preview"><MediaPreview value={preview} title={title} onDimensions={pending ? undefined : onDimensions} />{pending && <div className="material-upload-status" role="status"><LoaderCircle size={20} className="spin" /><span>{pending.progress === 100 ? '上传完成，正在校验处理…' : pending.progress === null ? '正在上传…' : `正在上传 ${pending.progress}%`}</span><span className="upload-filename">{pending.name}</span><button type="button" className="text-button" onClick={onCancel}>取消上传</button></div>}</div>
       : <button type="button" className="material-add" onClick={() => input.current?.click()} disabled={disabled}>{kind === 'video' ? <Film size={25} strokeWidth={1.4} /> : multiple ? <Plus size={24} /> : <ImagePlus size={25} strokeWidth={1.4} />}<span>{kind === 'video' ? '选择或拖入参考视频' : multiple ? '选择或拖入图片' : '选择或拖入画面'}</span></button>}
     {value && !pending && <div className="material-footer"><span>{value.width > 0 ? `${value.width} × ${value.height}` : kind === 'video' ? '已保存的视频' : '已保存的图片'}{typeof value.duration === 'number' ? ` · ${value.duration.toFixed(1)} 秒` : ''}</span><button type="button" className="text-button" onClick={() => input.current?.click()} disabled={disabled}><RefreshCw size={11} />更换</button></div>}
     {tag && value && <button type="button" className="reference-tag" disabled={disabled} onClick={() => onInsertTag(tag)} title={`把 ${tag} 插入描述`}>{tag}<Plus size={11} /></button>}
   </div>;
 }
 
-export function MediaPreview({ value, title }: { value: Upload; title: string }) {
+export function MediaPreview({ value, title, onDimensions }: { value: Upload; title: string; onDimensions?: (width: number, height: number) => void }) {
   const [failed, setFailed] = useState(false);
+  const picture = useRef<HTMLImageElement>(null);
   useEffect(() => setFailed(false), [value.url]);
+  useEffect(() => {
+    const img = picture.current;
+    if (onDimensions && (value.width <= 0 || value.height <= 0) && img?.complete && img.naturalWidth > 0) {
+      onDimensions(img.naturalWidth, img.naturalHeight);
+    }
+  }, [value.url, value.width, value.height, onDimensions]);
   if (failed) return <div className="material-preview-error"><CircleAlert size={18} /><span>素材预览暂不可用</span><small>可重新上传后再生成</small></div>;
   return value.kind === 'video'
     ? <video src={value.url} controls muted playsInline preload="metadata" aria-label={title} onError={() => setFailed(true)} />
-    : <img src={value.url} alt={title} onError={() => setFailed(true)} />;
+    : <img ref={picture} src={value.url} alt={title} onError={() => setFailed(true)} onLoad={event => onDimensions?.(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />;
 }
 
 export function JobMaterials({ job }: { job: Job }) {

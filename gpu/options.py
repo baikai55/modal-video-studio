@@ -24,7 +24,5 @@ def validate_workflow(workflow: str, mode: str) -> None:
         raise ValueError("工作流无效")
     if (workflow in IMAGE_WORKFLOWS) != (mode in IMAGE_MODES):
         raise ValueError("生图和视频需要选择各自的工作流")
-    if workflow == IMAGE_WORKFLOW and mode != IMAGE_MODE:
-        raise ValueError("Z-Image 只支持文生图，图片编辑请选择 H3-Image")
     if workflow in REFERENCE_WORKFLOWS and mode not in REFERENCE_MODES:
         raise ValueError("该工作流需要图片参考、动作迁移或视频编辑模式")

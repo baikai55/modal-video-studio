@@ -21,9 +21,11 @@
 
 ## 工作台
 - `GET /api/status` → `{provider:"modal"|"fake", configured:boolean, model:string, gpu:string, max_concurrent:1, active_jobs:number, queued_jobs:number, output_bytes:number, message:string}`。configured 只表示后端所需配置存在，不代表 GPU 实测成功。任务数量为共享队列统计，output_bytes为当前身份可见作品的总大小。
-- `GET /api/presets` → `{presets:[{id:string,label:string,width:number,height:number,num_frames:number,fps:24,description:string}],image_presets:Preset[],h3_image_presets:Preset[],model:string,workflows:[{id,label,modes:string[]}],gpus:string[],default_gpu:string}`。presets 提供下表九档视频规格。预设num_frames为默认5秒对应的124帧，任务时长可填写5–15秒整数，实际帧数按17k+5向上对齐，例如10秒为243帧（约10.13秒）、15秒为362帧（约15.08秒）。两套图片规格每项字段与视频规格相同，num_frames/fps 均为1。
+- `GET /api/presets` → `{presets:[{id:string,label:string,width:number,height:number,num_frames:number,fps:24,description:string}],image_presets:Preset[],h3_image_presets:Preset[],image_size_options:Record<string,ImageSizeOptions>,model:string,workflows:[{id,label,modes:string[]}],gpus:string[],default_gpu:string}`。presets 提供下表九档视频规格。预设num_frames为默认5秒对应的124帧，任务时长可填写5–15秒整数，实际帧数按17k+5向上对齐，例如10秒为243帧（约10.13秒）、15秒为362帧（约15.08秒）。两套图片规格每项字段与视频规格相同，num_frames/fps 均为1。
 
-新增 `h3_image_presets:Preset[]`。`image_presets` 扩为 Z-Image 的 11 档，`h3_image_presets` 为 H3-Image 的 11 档；两者均使用 num_frames/fps=1。完整尺寸见根目录 README，预设 ID 与尺寸由 `gpu/image_workflow.py` 定义，提交时按工作流校验。
+`image_presets` 与 `h3_image_presets` 各保留 11 档旧图片预设，num_frames/fps=1。新增 `image_size_options`，键为 z-image / h3-image，每项返回 `{alignment,min_pixels,max_pixels,max_side,max_ratio,default_size,levels:string[],ratios:string[],sizes:Record<level,Record<ratio,{width,height}>>}`。网页图片尺寸使用自动、按比例、自定义，视频仍使用下面九档预设。
+
+尺寸限制：Z-Image 按 16 网格、总像素 262,144–4,194,304；H3-Image 按 32 网格、总像素 262,144–16,809,984。最长边 8192，最大宽高比 3:1。比例表参考 GPT Image Playground 的 8 种比例，Z 支持 1K/2K，H3 支持 1K/2K/4K；H3 实际宽高按最近的 32 倍数规整，半格向上。完整规则见 README。
 
 | preset_id | 输出尺寸 |
 | --- | --- |
@@ -41,7 +43,7 @@
 
 网页按横屏、竖屏、方形三个 Tab 展示规格，分别为四档、四档和一档；规格卡片为两列，方形单卡占满一行。所选规格决定当前 Tab，沿用作品参数时同步恢复方向。
 
-H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16、30 步，仅支持 text-image，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot、Euler/simple/6 步/CFG1，支持 text-image/image-edit，仅接受 H100。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
+H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16、30 步，支持 text-image/image-edit，编辑为单图重绘、denoise=0.55，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot、Euler/simple/6 步/CFG1，支持 text-image/image-edit，仅接受 H100。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
 
 网页选项名称后追加用户确认的质量/速度备注：原版为“质量较高 · 速度慢”，Sage INT8 与 Sage FP8 为“质量较高 · 速度中等”，两种四步 Turbo 为“质量较低 · 速度快”。不适用时把“需参考模式”并入同一括号。备注仅用于前端选择，不改变 API 标签、工作流 ID 或保存的任务参数；质量和速度为现有样片的相对描述，FP8 与 INT8 的具体快慢随显卡变化。
 
@@ -61,11 +63,13 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 ## 任务
 - 视频任务通过 `POST /api/jobs` JSON `{prompt:string,preset_id:string,duration_seconds?:integer,seed:number|null,input_id:string|null}` 创建，返回 Job，HTTP 201。视频 preset_id 必须是上表九个视频 ID 之一。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames，历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
 
-新增可选字段包括 `mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"|"text-image"|"image-edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（图片编辑最多16张，视频最多4张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
+新增可选字段包括 `mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"|"text-image"|"image-edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（Z 图片编辑恰好 1 张，H3 图片编辑 1–16 张，视频最多 4 张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
 
-文生图提交 `{prompt,preset_id:string,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu}`。preset_id 必须是对应模型的 11 档之一，Z-Image 使用 image-*，H3-Image 使用 h3-image-*。不传视频时长或素材字段，拒绝带入素材及非默认视频时长。任务保存在同一队列中，num_frames/fps 为1，输出类型由 mode 确定。
+文生图提交 `{prompt,preset_id:string,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu}`。preset_id 可为旧固定 ID、`image-auto` 或 `image-custom`。`image-custom` 必须另传 `width` / `height` JSON 整数，按模型校验；其它 preset 不接受实际宽高。文生图不传视频时长或素材字段，拒绝带入素材及非默认视频时长。任务保存在同一队列中，num_frames/fps 为1，输出类型由 mode 确定。
 
-Z-Image 可使用新增的 image-* 规格。H3-Image 提交 `{prompt,preset_id:"h3-image-*",seed,mode:"text-image"|"image-edit",workflow:"h3-image",gpu:"H100",reference_image_ids?:string[]}`；文生图无素材，图片编辑需 1–16 张参考图，禁止首尾帧、视频、声音或非默认视频时长。现有 H3 视频仍最多 4 张参考图。H3-Image 不要求 SageAttention 镜像，且拒绝 L40S。
+`image-auto` 文生图返回模型推荐方形；编辑时服务端在校验图 1 的归属、类型与文件后读取保存宽高，Z-Image 沿用宽高并在超出最大总像素时等比缩小，按 16 网格向下规整；H3-Image 把短边限制到 1024–2048 并按 32 网格规整。解析后的实际 width/height 保存到现有 jobs 字段，GPU 不接收自动或比例标识。无效比例或像素范围返回 422，不自动重试。
+
+图片编辑使用 `mode:"image-edit"`，其它字段与文生图相同。Z-Image 需要 1 张图，使用 LoadImage → ImageScale（bicubic、居中裁剪）→ VAEEncode → 原采样器的 img2img 流程；H3-Image 需要 1–16 张图，保留官方 conditioning 编辑接线。两者禁止首尾帧、视频、声音或非默认视频时长。H3-Image 不要求 SageAttention 镜像，且拒绝 L40S。
 
 每条任务还可指定`gpu:string`与`workflow:string`。省略时使用部署的默认显卡及`original`；显卡必须在`/api/presets`返回的gpus中，工作流须符合上面的模式/显卡限制，不支持的组合返回422。任务保存提交时选定的显卡与工作流，沿用参数会恢复这两个选择。
 
@@ -77,7 +81,7 @@ Z-Image 可使用新增的 image-* 规格。H3-Image 提交 `{prompt,preset_id:"
 | reference | 1–4张reference_image_ids，可选1段reference_video_id | Ref2VA |
 | motion / edit | 1–4张reference_image_ids＋1段reference_video_id | Ref2VA |
 | text-image | 无素材，workflow 为 z-image 或 h3-image | Z-Image / H3-Image |
-| image-edit | 1–16 张 reference_image_ids，workflow 为 h3-image，H100 | H3-Image |
+| image-edit | Z-Image 恰好 1 张图，L40S/H100；H3-Image 1–16 张图，H100 | Z-Image / H3-Image |
 
 旧请求省略mode时按input_id推断image或text；不匹配的输入、类型错误、不存在或重复的素材ID拒绝提交。视频参考图顺序对应`<Picture 1>`至`<Picture 4>`，图片编辑对应`<Picture 1>`至`<Picture 16>`，视频对应`<Video 1>`；提示词保持用户原文，不隐式改写。开启声音参考需有带音轨的视频，仅适用于reference/motion/edit；音轨标签为`<Audio 1>`。Job返回`reference_video_has_audio`供沿用参数时选择声音，返回mode及全部素材字段（参考图为数组），旧记录迁移不改变用量历史。
 - `GET /api/jobs?limit=30&before=...` 返回 `{jobs:Job[],next_cursor:string|null}`。第一页省略 before，下一页传入上次返回的游标。按创建时间和任务 ID 倒序，每次最多 100 条。朋友仅看到所属 Key 的记录。
@@ -90,7 +94,9 @@ Z-Image 可使用新增的 image-* 规格。H3-Image 提交 `{prompt,preset_id:"
 - `GET /api/jobs/{id}/download` → 登录保护的附件 PNG 或 MP4，文件类型与原任务一致。
 - `POST /api/jobs/{id}/use-as-input` → Upload，HTTP 201。仅允许访问已成功的图片作品，复制并规范为当前登录者拥有的独立图片素材，计入上传配额。前端按所选用途进入对应表单，用户填写描述再提交。后续删除原图片作品不会删除这份素材。
 
-该复制接口适用于两套模型的文生图和图片编辑作品。前端按用户点击的“作视频参考”“作首帧”或“编辑图片”，分别将返回的素材放入 reference 的 reference_image_ids、image 的 input_id、或 image-edit 的 reference_image_ids。均清空描述等待手动提交；图片编辑选择 H3-Image / H100。
+该复制接口适用于两套模型的文生图和图片编辑作品。前端按用户点击的“作视频参考”“作首帧”或“编辑图片”，分别将返回的素材放入 reference 的 reference_image_ids、image 的 input_id、或 image-edit 的 reference_image_ids。均清空描述等待手动提交；图片编辑默认沿用原图片工作流，使用自动尺寸，可切换 Z-Image / H3-Image。H3-Image 使用 H100，Z-Image 可使用 L40S / H100。
+
+详情图片可打开大图浮层，复用已登录的 image URL；电脑滚轮与手机双指缩放（适应窗口的 1–8 倍）、放大后拖动，Esc 或关闭按钮返回详情，不新增图片接口。
 
 Job 字段：`id,owner_name,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics,gpu,workflow,workflow_label,is_benchmark`。owner_name为所属 Key 的当前备注，管理员作品为“管理员”。workflow_label为工作流的显示名称；is_benchmark标识已导入的实测对照，不能由任务创建请求指定。旧任务显卡从原用量台账补齐，工作流为original，原计价快照保留。
 status: queued / starting / running / recovering / succeeded / failed / cancelled。

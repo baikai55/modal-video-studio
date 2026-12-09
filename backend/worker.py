@@ -100,7 +100,7 @@ class JobWorker:
             result["gpu"] = job["gpu"]
         references = reference_ids(job)
         try:
-            validate_selection(mode, job.get("input_id"), job.get("end_input_id"), references, job.get("reference_video_id"))
+            validate_selection(mode, job.get("input_id"), job.get("end_input_id"), references, job.get("reference_video_id"), workflow=job.get("workflow", "original"))
             validate_workflow(job.get("workflow", "original"), mode)
         except ValueError:
             raise ProviderError("任务的生成方式与素材不匹配，请重新创建任务") from None

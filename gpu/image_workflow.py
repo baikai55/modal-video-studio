@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import math
 import re
 
 IMAGE_MODE = "text-image"
@@ -56,6 +57,60 @@ H3_IMAGE_STEPS = 6
 H3_IMAGE_CFG = 1.0
 IMAGE_JOB_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 MAX_ENCODED_IMAGE_LENGTH = 4 * ((10 * 1024 * 1024 + 2) // 3)
+Z_IMAGE_EDIT_DENOISE = 0.55
+IMAGE_MIN_PIXELS = 512 * 512
+IMAGE_MAX_SIDE = 8192
+IMAGE_MAX_RATIO = 3
+IMAGE_RATIO_SIZES = {
+    "1K": {"1:1": (1024, 1024), "3:2": (1536, 1024), "2:3": (1024, 1536),
+           "16:9": (1280, 720), "9:16": (720, 1280), "4:3": (1024, 768), "3:4": (768, 1024), "21:9": (1920, 816)},
+    "2K": {"1:1": (2048, 2048), "3:2": (2160, 1440), "2:3": (1440, 2160),
+           "16:9": (2560, 1440), "9:16": (1440, 2560), "4:3": (2048, 1536), "3:4": (1536, 2048), "21:9": (3120, 1344)},
+    "4K": {"1:1": (2880, 2880), "3:2": (3456, 2304), "2:3": (2304, 3456),
+           "16:9": (3840, 2160), "9:16": (2160, 3840), "4:3": (3200, 2400), "3:4": (2400, 3200), "21:9": (3840, 1648)},
+}
+
+
+def image_size_options(workflow: str) -> dict:
+    if workflow not in IMAGE_WORKFLOWS:
+        raise ValueError("生图工作流无效")
+    alignment = 16 if workflow == IMAGE_WORKFLOW else 32
+    levels = ["1K", "2K"] if workflow == IMAGE_WORKFLOW else ["1K", "2K", "4K"]
+    return {"alignment": alignment, "min_pixels": IMAGE_MIN_PIXELS,
+            "max_pixels": 2048 * 2048 if workflow == IMAGE_WORKFLOW else 5472 * 3072,
+            "max_side": IMAGE_MAX_SIDE, "max_ratio": IMAGE_MAX_RATIO,
+            "default_size": 1024 if workflow == IMAGE_WORKFLOW else 2048,
+            "levels": levels, "ratios": list(IMAGE_RATIO_SIZES["1K"]),
+            "sizes": {level: {ratio: {"width": math.floor(width / alignment + 0.5) * alignment,
+                                     "height": math.floor(height / alignment + 0.5) * alignment}
+                               for ratio, (width, height) in IMAGE_RATIO_SIZES[level].items()} for level in levels}}
+
+
+def validate_image_size(workflow: str, width: int, height: int) -> None:
+    options = image_size_options(workflow)
+    if any(type(side) is not int or not options["alignment"] <= side <= options["max_side"]
+           or side % options["alignment"] for side in (width, height)):
+        raise ValueError(f"图片宽高必须是 {options['alignment']} 的倍数，且不超过 {options['max_side']} 像素")
+    if max(width, height) > IMAGE_MAX_RATIO * min(width, height):
+        raise ValueError("图片宽高比不能超过 3:1，请重新选择尺寸")
+    if not options["min_pixels"] <= width * height <= options["max_pixels"]:
+        raise ValueError(f"图片总像素需在 {options['min_pixels']:,}–{options['max_pixels']:,} 之间")
+
+
+def auto_image_size(workflow: str, source: tuple[int, int] | None = None) -> tuple[int, int]:
+    options = image_size_options(workflow)
+    if source is None:
+        return options["default_size"], options["default_size"]
+    width, height = source
+    if workflow == H3_IMAGE_WORKFLOW:
+        short_edge = min(width, height)
+        scale = min(max(short_edge, 1024), 2048) / short_edge
+        size = tuple(math.floor(side * scale / options["alignment"] + 0.5) * options["alignment"] for side in source)
+    else:
+        scale = min(1.0, math.sqrt(options["max_pixels"] / (width * height)))
+        size = tuple(math.floor(side * scale / options["alignment"]) * options["alignment"] for side in source)
+    validate_image_size(workflow, *size)
+    return size
 
 
 def image_presets(workflow: str) -> tuple[dict, ...]:
@@ -73,11 +128,10 @@ def validate_image_payload(payload: object) -> dict:
     mode, workflow = payload["mode"], payload["workflow"]
     if not isinstance(mode, str) or not isinstance(workflow, str) or mode not in IMAGE_MODES or workflow not in IMAGE_WORKFLOWS:
         raise ValueError("生图模式或工作流无效")
-    if mode == IMAGE_EDIT_MODE and workflow != H3_IMAGE_WORKFLOW:
-        raise ValueError("图片编辑需要 H3-Image 工作流")
     references = payload.get("reference_images_base64", [])
-    if not isinstance(references, list) or len(references) > MAX_IMAGE_REFERENCE_IMAGES:
-        raise ValueError("图片编辑最多支持 16 张参考图")
+    reference_limit = 1 if workflow == IMAGE_WORKFLOW else MAX_IMAGE_REFERENCE_IMAGES
+    if not isinstance(references, list) or len(references) > reference_limit:
+        raise ValueError(f"该图片工作流最多支持 {reference_limit} 张参考图")
     if (mode == IMAGE_EDIT_MODE) != bool(references):
         raise ValueError("文生图不能带入参考图，图片编辑需要至少一张参考图")
     if any(not isinstance(value, str) or not value or len(value) > MAX_ENCODED_IMAGE_LENGTH for value in references):
@@ -88,8 +142,7 @@ def validate_image_payload(payload: object) -> dict:
         raise ValueError("提示词需要 1–2000 个字符")
     if any(type(payload[name]) is not int for name in ("width", "height", "seed")):
         raise ValueError("尺寸和种子必须是整数")
-    if (payload["width"], payload["height"]) not in {(p["width"], p["height"]) for p in image_presets(workflow)}:
-        raise ValueError("生图尺寸不支持")
+    validate_image_size(workflow, payload["width"], payload["height"])
     if not 0 <= payload["seed"] <= 2**32 - 1:
         raise ValueError("种子超出允许范围")
     if "gpu" in payload and payload["gpu"] not in {"L40S", "H100"}:
@@ -101,11 +154,11 @@ def validate_image_payload(payload: object) -> dict:
 
 def build_image_workflow(payload: dict, reference_image_names: list[str] | None = None) -> dict:
     request = validate_image_payload(payload)
+    names = reference_image_names or []
+    expected_names = [f"{request['job_id']}-ref-{index + 1}.png" for index in range(len(request.get("reference_images_base64", [])))]
+    if names != expected_names:
+        raise ValueError("图片编辑的参考图文件与任务不匹配")
     if request["workflow"] == H3_IMAGE_WORKFLOW:
-        names = reference_image_names or []
-        expected_names = [f"{request['job_id']}-ref-{index + 1}.png" for index in range(len(request.get("reference_images_base64", [])))]
-        if names != expected_names:
-            raise ValueError("图片编辑的参考图文件与任务不匹配")
         graph = {
             "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
             "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax", "device": "default"}},
@@ -127,7 +180,7 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
         graph.update({f"reference_{index + 1}": {"class_type": "LoadImage", "inputs": {"image": name}}
                       for index, name in enumerate(names)})
         return graph
-    return {
+    graph = {
         "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_bf16.safetensors", "weight_dtype": "default"}},
         "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
         "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
@@ -143,6 +196,13 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
         "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]}},
         "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": f"studio/{request['job_id']}"}},
     }
+    if request["mode"] == IMAGE_EDIT_MODE:
+        graph["reference"] = {"class_type": "LoadImage", "inputs": {"image": names[0]}}
+        graph["resize"] = {"class_type": "ImageScale", "inputs": {"image": ["reference", 0], "upscale_method": "bicubic",
+                            "width": request["width"], "height": request["height"], "crop": "center"}}
+        graph["latent"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["resize", 0], "vae": ["vae", 0]}}
+        graph["sampler"]["inputs"]["denoise"] = Z_IMAGE_EDIT_DENOISE
+    return graph
 
 
 def find_image_output(history: dict, prompt_id: str, output_root: Path, job_id: str) -> Path:

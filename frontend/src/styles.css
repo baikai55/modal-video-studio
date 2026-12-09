@@ -152,7 +152,18 @@ button svg, a svg { flex-shrink: 0; }
 .workflow-description { margin: -5px 0 17px; color: #777268; font-size: 11px; line-height: 1.7; }
 .preset-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; margin-bottom: 10px; border-radius: 7px; background: #eeece6; }
 .preset-tabs button { border: 0; border-radius: 5px; padding: 8px 4px; background: transparent; color: #777268; font-size: 12px; }
-.preset-tabs button[aria-selected="true"] { background: #fff; color: #37332c; box-shadow: 0 1px 3px #0000000d; }
+.preset-tabs button[aria-selected="true"], .preset-tabs button[aria-pressed="true"] { background: #fff; color: #37332c; box-shadow: 0 1px 3px #0000000d; }
+.image-auto-size { padding: 15px 13px; border: 1px solid #e4e3df; border-radius: 7px; background: #f8f7f3; }
+.image-auto-size strong { font-size: 15px; font-weight: 550; color: #514e47; }
+.image-auto-size p { margin: 7px 0 0; font-size: 11px; line-height: 1.7; color: #706d66; }
+.image-levels { display: flex; gap: 7px; margin-bottom: 10px; }
+.image-levels button { flex: 1; border: 1px solid #e4e3df; border-radius: 6px; background: #fffefa; color: #706d66; padding: 8px 4px; font-size: 12px; }
+.image-levels button[aria-pressed="true"] { border-color: #91908c; background: #f8f7f3; color: #37332c; }
+.image-ratio-grid .preset-option { padding: 10px; }
+.image-custom-size { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: end; }
+.image-custom-size label { min-width: 0; font-size: 12px; color: #514e47; }
+.image-custom-size input { display: block; width: 100%; margin-top: 7px; padding: 10px 9px; border: 1px solid #e3e2de; border-radius: 6px; background: #fdfcf8; color: #565551; font-size: 14px; }
+.image-custom-size > span { padding-bottom: 10px; color: #706d66; }
 .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .preset-option:only-child { grid-column: 1 / -1; }
 .preset-option { position: relative; min-width: 0; padding: 11px 11px 10px; border: 1px solid #e4e3df; border-radius: 7px; cursor: pointer; color: #787773; transition: background .15s, border .15s; }
@@ -297,6 +308,18 @@ button svg, a svg { flex-shrink: 0; }
 .detail-heading h2 { font-size: 21px; margin: 9px 0 0; font-weight: 550; color: #696864; }
 .detail-video { width: calc(100% - 56px); max-height: 420px; aspect-ratio: 16/9; background: #262521; margin: 0 28px; border-radius: 8px; }
 .detail-image { object-fit: contain; }
+.detail-image-trigger { position: relative; display: block; padding: 0; border: 0; overflow: hidden; cursor: zoom-in; }
+.detail-image-trigger > img { display: block; width: 100%; height: 100%; }
+.detail-image-trigger > span { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 5px; border-radius: 5px; padding: 6px 9px; color: white; background: #171717b3; font-size: 12px; }
+.image-viewer { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; background: #121210f5; color: #f4f3ee; }
+.image-viewer-toolbar { display: flex; flex-shrink: 0; align-items: center; gap: 12px; padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
+.image-viewer-toolbar > span { flex: 1; font-size: 13px; }
+.image-viewer-toolbar button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; min-width: 38px; padding: 7px 10px; border: 1px solid #ffffff35; border-radius: 6px; background: #ffffff0d; color: inherit; font-size: 12px; }
+.image-viewer-viewport { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; user-select: none; overscroll-behavior: contain; }
+.image-viewer-viewport.zoomed { cursor: grab; }
+.image-viewer-viewport.zoomed:active { cursor: grabbing; }
+.image-viewer-viewport > img { flex-shrink: 0; max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center; pointer-events: none; }
+.image-viewer-hint { flex-shrink: 0; padding: 12px 10px max(16px, env(safe-area-inset-bottom)); margin: 0; text-align: center; color: #c2bfb6; font-size: 12px; }
 .work-use-image { display: flex; flex-wrap: wrap; gap: 12px; padding: 0 16px 12px; }
 .detail-placeholder { margin: 0 28px; min-height: 240px; padding: 32px; display: flex; align-items: center; justify-content: center; flex-direction: column; background: #f5f4f0; border-radius: 8px; color: #878682; }
 .detail-placeholder h3 { color: #71706c; font-size: 16px; font-weight: 500; margin: 17px 0 7px; }

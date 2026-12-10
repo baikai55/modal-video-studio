@@ -67,3 +67,7 @@
 41. 详情图片使用独立大图浮层，复用现有图片 URL；通过浏览器原生 wheel / Pointer Events 实现 1–8 倍缩放与拖动，支持鼠标滚轮与手机双指。浮层关闭后保留详情，Esc 和焦点只作用于最上层，不增加图库依赖或服务。
 
 42. 2026-12-10，按用户要求开放实际生图采样参数：两套模型的步数、CFG、采样器与调度器，Z-Image 的负面提示词、Shift 与编辑重绘强度；保留原默认值和 H3 官方参考图接线，不增加温度或未接入的参数。共享图片模块负责默认值、固定版本选项与校验，新增 jobs.image_parameters 可空 TEXT 保存任务 JSON；旧图片记录准确返回原固定值，旧队列 payload 不补入新字段，保留既有任务指纹。前端按模型和模式显示、保存草稿，详情与沿用读取任务参数。单队列、GPU 资源、模型权重、计价快照与无自动重试行为保持原契约。
+
+43. 2026-12-10，按用户要求将两套生图条件编码器替换为社区减少拒绝版本。H3-Image 使用 ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot 固定 revision e8967f6a39ea5b4939a1aff81be3e8706490c0e8 的 50 层 INT8 ConvRot 编码器；Z-Image 使用 BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1 固定 revision f3b6fc678771ca5a983c9dd4d5946f666c14c467 的 BF16 model.safetensors。两者沿用现有 CLIPLoader、条件接线和固定 ComfyUI，不接入 Prompt Enhancer 或生成尾部，不更换扩散模型、VAE、采样参数或视频编码器。按文件记录真实仓库、revision 与源文件名，使用新文件名保存到已有 Modal 模型卷，由 CPU 准备权重；社区作者的拒绝率与质量报告不作为本项目实测或完全无审查承诺。
+
+44. 2026-12-10，按用户参考记录安装通用生图 LoRA：Z-Image 的写实增强和手部优化、H3-Image 的人像写实和普通姿态迁移。默认关闭，可勾选多项并调整各自0–2强度；用既有 image_parameters JSON 保存列表，旧参数对象未提交loras时不补入该字段，保护原任务指纹。通过内置 LoraLoaderModelOnly 串联补充权重，保持底座、VAE、Qwen条件编码器、采样参数和原始提示词；不自动添加触发词，不新增数据库字段或依赖。H3姿态迁移仅用于图片编辑，API和GPU均要求至少两张参考图，图1姿势、图2目标人物。固定来源和revision集中在共享图片模块，CPU函数准备当前模型目录的LoRA，GPU仅加载本任务选中项。跨训练版本的权重键/形状匹配与真实生图效果分开记录，不把结构检查当画质或人体细节改善保证。

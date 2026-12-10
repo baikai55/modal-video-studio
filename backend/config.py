@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-ONE_GIB = 1024**3
+DEFAULT_STORAGE_BYTES = 3 * 1024**3
 
 
 def env_bool(name: str, default: bool) -> bool:
@@ -36,9 +36,9 @@ class Settings:
     max_upload_pixels: int = 24_000_000
     max_video_upload_bytes: int = 50 * 1024 * 1024
     max_normalized_video_bytes: int = 20 * 1024 * 1024
-    max_upload_storage_bytes: int = ONE_GIB
+    max_upload_storage_bytes: int = DEFAULT_STORAGE_BYTES
     max_output_bytes: int = 500 * 1024 * 1024
-    max_storage_bytes: int = ONE_GIB
+    max_storage_bytes: int = DEFAULT_STORAGE_BYTES
     min_free_disk_bytes: int = 512 * 1024 * 1024
     poll_seconds: float = 3.0
     job_timeout_seconds: int = 3600
@@ -72,8 +72,8 @@ class Settings:
             public_url=os.getenv("MVS_PUBLIC_URL", "").rstrip("/"),
             cookie_secure=env_bool("MVS_COOKIE_SECURE", True),
             max_queue=max(1, min(20, int(os.getenv("MVS_MAX_QUEUE", "5")))),
-            max_upload_storage_bytes=int(os.getenv("MVS_MAX_UPLOAD_STORAGE_BYTES", str(ONE_GIB))),
-            max_storage_bytes=int(os.getenv("MVS_MAX_STORAGE_BYTES", str(ONE_GIB))),
+            max_upload_storage_bytes=int(os.getenv("MVS_MAX_UPLOAD_STORAGE_BYTES", str(DEFAULT_STORAGE_BYTES))),
+            max_storage_bytes=int(os.getenv("MVS_MAX_STORAGE_BYTES", str(DEFAULT_STORAGE_BYTES))),
             min_free_disk_bytes=int(os.getenv("MVS_MIN_FREE_DISK_BYTES", str(512 * 1024**2))),
             poll_seconds=max(0.2, float(os.getenv("MVS_POLL_SECONDS", "3"))),
             job_timeout_seconds=max(60, int(os.getenv("MVS_JOB_TIMEOUT_SECONDS", "3600"))),

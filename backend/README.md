@@ -29,8 +29,8 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 | `MVS_PUBLIC_URL` | 可选，如 `https://video.example.com`；同源验证允许此网站 |
 | `MVS_COOKIE_SECURE` | `true`；本地 HTTP 开发才设 `false` |
 | `MVS_MAX_QUEUE` | `5`，排队任务上限（另允许一个正在运行的任务） |
-| `MVS_MAX_UPLOAD_STORAGE_BYTES` | `1073741824`，全站规范化后的图片和参考视频共用 1 GiB |
-| `MVS_MAX_STORAGE_BYTES` | `1073741824`，全站已保存成片共用 1 GiB |
+| `MVS_MAX_UPLOAD_STORAGE_BYTES` | `3221225472`，全站规范化后的图片和参考视频共用 3 GiB |
+| `MVS_MAX_STORAGE_BYTES` | `3221225472`，全站已保存作品共用 3 GiB |
 | `MVS_MIN_FREE_DISK_BYTES` | `536870912`，保留磁盘余量，派发前再预留单文件500 MiB空间 |
 | `MVS_JOB_TIMEOUT_SECONDS` | `3600`；超过该值另加300秒等待缓冲后提示人工检查，覆盖45分钟GPU上限及返回余量 |
 | `MVS_WORKER_ENABLED` | `true`；测试可关闭后台执行器 |
@@ -60,7 +60,7 @@ $env:MVS_COOKIE_SECURE = 'false' # 仅本地 HTTP 调试；HTTPS 生产设 true
 
 ## 数据保护与限制
 
-静态上传只接受能实际解码的 PNG/JPEG/WebP，去除 EXIF/元数据后重新编码为 JPEG。单图片最多 10 MiB、2400 万像素。规范化图片与参考视频合计最多 1 GiB。删除最后一个引用某素材的任务时会回收关联文件。本人未用于任何任务的上传可在作品页逐项清理。
+静态上传只接受能实际解码的 PNG/JPEG/WebP，去除 EXIF/元数据后重新编码为 JPEG。单图片最多 10 MiB、2400 万像素。规范化图片与参考视频合计最多 3 GiB。删除最后一个引用某素材的任务时会回收关联文件。本人未用于任何任务的上传可在作品页逐项清理。
 
 `/api/status.configured` 仅表示令牌等配置存在，不等于已验证模型下载和 GPU 推理。费用不作虚假精确估计，metrics 仅记录 worker 实际返回的耗时与本地实际文件大小。
 

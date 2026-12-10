@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
-from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, image_parameter_options, normalize_image_parameters, validate_image_size, auto_image_size
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, image_parameter_options, normalize_image_parameters, validate_image_lora_references, validate_image_size, auto_image_size
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -117,6 +117,7 @@ class JobBody(BaseModel):
         validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id, workflow=self.workflow)
         if self.mode in IMAGE_MODES:
             self.image_parameters = normalize_image_parameters(self.workflow, self.mode, self.image_parameters)
+            validate_image_lora_references(self.workflow, self.image_parameters, len(self.reference_image_ids))
         elif self.image_parameters is not None:
             raise ValueError("视频任务不支持生图参数")
         presets = image_presets(self.workflow) if self.mode in IMAGE_MODES else PRESETS

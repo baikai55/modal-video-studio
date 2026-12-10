@@ -66,12 +66,24 @@ export interface ImageSizeOptions {
 export interface ImageParameters {
   steps: number; cfg: number; sampler_name: string; scheduler: string;
   shift?: number; denoise?: number; negative_prompt?: string;
+  loras?: ImageLoraSelection[];
+}
+
+export interface ImageLoraSelection {
+  id: string; strength: number;
+}
+
+export interface ImageLoraOption {
+  id: string; label: string; description: string; trigger: string; default_strength: number;
+  modes: GenerationMode[]; min_reference_images: number;
 }
 
 export interface ImageParameterOptions {
   defaults: Record<'text-image' | 'image-edit', ImageParameters>;
   samplers: string[]; schedulers: string[];
   limits: Record<string, { min: number; max: number; step: number }>;
+  loras: ImageLoraOption[];
+  lora_strength_limits: { min: number; max: number; step: number };
 }
 
 export interface StudioStatus {

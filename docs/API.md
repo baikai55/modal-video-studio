@@ -53,7 +53,7 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 - `POST /api/uploads` multipart `file` → `{id:string,url:string,width:number,height:number}`。只接收 PNG/JPEG/WebP，最大 10MiB，解码校验。
 - `GET /api/uploads/{id}` → 登录保护的图片响应。
 - `GET /api/uploads/unused` 返回当前身份拥有、没有任何任务引用的素材 `{uploads:[{id,kind,width,height,bytes,created_at}]}`。清理窗口另行隐藏本页草稿使用的素材。
-- `DELETE /api/uploads/{id}` 手动删除本人闲置素材。同一事务内检查归属和所有任务的引用。素材已被引用返回 409，其他身份或不存在返回 404。全站上传素材共用 1 GiB，成片另有 1 GiB，两项均按落盘字节数计算。
+- `DELETE /api/uploads/{id}` 手动删除本人闲置素材。同一事务内检查归属和所有任务的引用。素材已被引用返回 409，其他身份或不存在返回 404。全站上传素材共用 3 GiB，作品另有 3 GiB，两项均按落盘字节数计算。
 
 ### 新增视频素材与类型
 
@@ -70,6 +70,14 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 文生图提交 `{prompt,preset_id:string,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu}`。preset_id 可为旧固定 ID、`image-auto` 或 `image-custom`。`image-custom` 必须另传 `width` / `height` JSON 整数，按模型校验；其它 preset 不接受实际宽高。文生图不传视频时长或素材字段，拒绝带入素材及非默认视频时长。任务保存在同一队列中，num_frames/fps 为1，输出类型由 mode 确定。
 
 生图请求可另传 `image_parameters` 对象。两套模型均支持 `steps`（1–100 的 JSON 整数）、`cfg`（0–100）、`sampler_name` 与 `scheduler`（来自规格接口的固定版本 ComfyUI 选项）。Z-Image 还支持 `shift`（0–100）、`negative_prompt`（最多 2000 字符文本），且仅 image-edit 接受 `denoise`（0–1）。拒绝字符串数字、布尔值、非有限值、未知字段及模型/模式不支持的参数，返回 422；视频请求不能带入该对象。省略对象或其中字段时采用对应模型与模式的明确默认值：Z 为 30/CFG4/res_multistep/simple/shift3/空负面提示词，编辑 denoise=0.55；H3 为 6/CFG1/euler/simple。H3 负向条件仍为零条件，去噪强度固定1，不接受负面提示词、shift或denoise；两套流程均没有temperature参数。
+
+`image_parameters.loras` 可提交 `[{id:string,strength:number}]`，省略或空列表表示不启用 LoRA。每项必须且仅包含这两个字段，强度为 0–2 的有限 JSON 数字；拒绝未知 ID、重复选择、字符串数字、布尔值、模型或模式不匹配。目录由 `/api/presets` 的 `image_parameter_options[workflow].loras` 提供，包含名称、说明、触发词、试用强度、支持模式和最少参考图数；强度范围在 `lora_strength_limits`。Z 可选 `z-realism`（写实增强）与 `z-hands`（手部优化）；H3 可选 `h3-people-realism`（人像写实）与仅 image-edit 的 `h3-pose-transfer`（普通姿态迁移，至少两张图，图1姿势、图2目标人物）。触发词由用户自行写入画面描述，不自动改写提示词。
+
+```json
+{"image_parameters":{"loras":[{"id":"z-realism","strength":0.6},{"id":"z-hands","strength":0.6}]}}
+```
+
+LoRA 列表和强度保存在既有 `jobs.image_parameters` JSON 中，详情与沿用读取同一份值，不新增数据库字段。旧任务的参数对象缺少 `loras` 时不会追加该字段，保持原 worker 参数指纹。
 
 `POST /api/jobs` 请求体上限为 64 KiB，包含分块请求，容纳同时达到字符上限的正负提示词及 JSON Unicode 转义；各字段的校验范围保持上述限制。
 
@@ -118,7 +126,7 @@ Class `VideoWorker`，method `generate`：接收单个 dict，字段 `job_id,pro
 v2补充`mode`、`end_image_base64?`、`reference_images_base64?:string[]`、`reference_video_base64?:string`、`reference_video_use_audio?:boolean`，匹配上述六种模式。另支持显式`gpu`与`workflow`；后端按每条任务选择L40S或H100，沿用现有单执行器队列。旧无mode请求继续兼容。同一Worker按任务选择FL2VA或Ref2VA，Ref2VA使用`ref_image_size="match"`；默认官方20步基础分支，只有显式选择Turbo才使用固定四步LoRA。GPU再次验证上传素材与本地规范视频，拒绝文件路径和URL输入。
 生图调用同一个 `VideoWorker.generate`，字段为 `job_id,prompt,width,height,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu?`。参数再次校验，生成 PNG；H3-Image 必须显式提供 gpu="H100"。切换图片与视频模型时，在同一容器停止旧 ComfyUI 进程并启动所需模型。
 
-图片调用新增可选 `image_parameters`，沿用与网站相同的模型/模式校验和默认值。参数直接进入既有 KSampler、Z 的 ModelSamplingAuraFlow 与负面文本编码节点；H3 保留官方参考图 conditioning。任务指纹包含显式提交的完整参数，不同参数不能复用同一任务 ID。
+图片调用新增可选 `image_parameters`，沿用与网站相同的模型/模式校验和默认值。参数直接进入既有 KSampler、Z 的 ModelSamplingAuraFlow 与负面文本编码节点；H3 保留官方参考图 conditioning。选中的 LoRA 通过内置 `LoraLoaderModelOnly` 顺序加载，只作用于扩散模型，Z 的采样偏移接线保留。GPU 仅校验本任务选中的 LoRA 文件，不在生成时下载权重。任务指纹包含显式提交的完整参数，不同参数不能复用同一任务 ID。
 
 H3-Image 使用同一方法，`mode="text-image"|"image-edit"`、`workflow="h3-image"`、`gpu="H100"`，图片编辑增加 `reference_images_base64:string[]`（1–16 张，顺序保持）。同一运行镜像保留原 ComfyUI，并包含 H3-Image 专用的固定 0.45.0 源码目录，按任务只启动一个进程。输出、恢复取回、访问权限及用量计价沿用图片合同，model 返回 MiniMax H3-Image。
 完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number},resource_usage?:object}`，output_path 为输出 Volume 内的 `{job_id}.png` 或 `{job_id}.mp4`。

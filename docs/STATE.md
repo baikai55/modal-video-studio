@@ -2,6 +2,40 @@
 
 ## 当前阶段
 
+### 2026-12-10 · 素材与作品配额提升（已部署）
+
+全站上传素材（规范化图片和参考视频）与生成作品（图片和视频）的两项独立配额，由各 1 GiB 提升至各 3 GiB，即各 3,221,225,472 字节。后端默认值、根目录 `.env.example` 与当前使用说明同步更新；继续通过 `MVS_MAX_UPLOAD_STORAGE_BYTES`、`MVS_MAX_STORAGE_BYTES` 分别配置。单图片上传 10 MiB、参考视频上传 50 MiB、单作品 500 MiB 的限制沿用原值。
+
+Oracle 直连 SSH 超时后，经本机 7890 SOCKS5 连接完成更新。修改前只读确认 39 条成功作品，没有排队或运行中的任务；原 `.env` 备份在 `/opt/modal-video-studio/backups/storage-quotas-20261210-01/.env`。只修改两项配额，沿用既有网站镜像并重建本项目 app 容器。容器内 `Settings.from_env()` 读取的两个上限均为 3,221,225,472 字节，配置校验通过，`worker_enabled=true`；容器内和公网健康接口均返回 `status=ok`。
+
+本轮本地核对了直接构造与环境读取的默认值、示例配置和两项独立环境覆盖，改动空白检查通过。已有社区编码器和通用 LoRA 的未提交改动一并提交，相关验证沿用下方各自轮次的记录。本轮没有新增测试文件或依赖，没有进行实际满容量上传或 GPU 生成。相关源码和说明同步到服务器；本次状态文档同步也包含此前待同步的 LoRA 补充记录。
+
+### 2026-12-10 · 生图通用 LoRA（已部署）
+
+参考用户提供的记录，为 Z-Image 增加写实增强、手部优化，为 H3-Image 增加人像写实、普通姿态迁移。默认全部关闭，可勾选多项并分别调整0–2强度；触发词由用户自行加入描述，不自动改写提示词。H3姿态迁移仅支持图片编辑，至少两张参考图，图1姿势、图2目标人物。沿用现有 `jobs.image_parameters` JSON 保存列表和强度，详情及沿用读取同一份值，没有新增数据库字段、依赖或服务。旧参数对象未提交loras时不补入该字段，保护既有任务指纹。
+
+四份权重的公开来源、固定revision、文件别名和大小集中在 `gpu/image_workflow.py` 的 `IMAGE_LORAS`。读取公开权重头并按固定ComfyUI映射核对：Z写实和手部各240个投影、H3人像104个投影、H3姿态200个投影均匹配底座键和形状。Z写实以Turbo训练，H3人像以视频训练；结构匹配不能代替生图画质实测。通过内置 `LoraLoaderModelOnly` 串联选中项，Z保留采样Shift接线，GPU生成时只校验所选文件，不下载权重。
+
+本轮本地离线API核对两套模型的文生图/编辑共4条路径，LoRA保存、详情读取、worker传参、节点链和重新初始化恢复通过；未知ID、布尔或超限强度、重复、跨模型、错误模式及姿态参考图不足均拒绝。12种旧payload与HEAD原验证结果相同。使用既有work/image-edit-check-data开发数据库，本轮任务、素材及会话已清理；没有新增测试文件或验证依赖。TypeScript/Vite构建和改动空白检查通过。
+
+现有Modal CPU准备函数下载四份LoRA，合计684,744,768字节，文件大小及safetensors头/数据区边界校验通过，保存到已有模型Volume的 `models/loras/`。Modal与网站已部署，部署后的CPU `model_status` 对两套模型均返回 `ready=true`，各包含底座、编码器、VAE和两份LoRA。准备及部署后缓存记录分别保存在服务器 `/opt/modal-video-studio/work/image-loras-20261210-01/prepare-cache.json`、`deployed-cache.json`。网站复用既有镜像依赖并同步完整GPU源码；配置、源码和SQLite备份在 `/opt/modal-video-studio/backups/image-loras-20261210-01`，旧网站镜像为 `modal-video-studio:before-image-loras-20261210-01`。健康检查通过、worker_enabled=true，部署前34条成功作品及36条用量记录逐字段只读核对完整保留。
+
+通过Edge新标签核对默认关闭、Z两份LoRA分别调整强度、越界报错并禁用提交、H3文生图只显示人像LoRA、编辑模式显示姿态LoRA，以及零张/一张参考图时明确要求至少两张。H3旧作品沿用后恢复原种子和参考图并清空LoRA选择，详情显示未启用；两套模型和模式保留各自草稿。390×844模拟视口下两套LoRA字段和说明处于页面宽度内，没有横向溢出，随后恢复浏览器尺寸并留下空白文生图设置页。最终资源为 `index-DmoCAIF-.js` / `index-Cod0lOib.css`，未点击生成。
+
+本轮未调用GPU；LoRA实际加载推理、画质、手部或姿态改善、显存和耗时，以及手机真机体验尚未实测。上述文件、接线、API和页面检查不替代这些实测。本轮代码尚未提交或推送Git。
+
+补充的STATE记录已在本地更新。随后两次SCP上传和一次SSH传输均在连接服务器时超时，服务器STATE副本待同步；Modal与网站部署、运行检查和页面验收已在此前完成。
+
+### 2026-12-10 · 生图社区编码器替换（已部署）
+
+基线为本地提交 `f9df056`。按用户要求替换 H3-Image 与 Z-Image 的条件编码器：H3 使用 `ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot` 固定 revision `e8967f6a39ea5b4939a1aff81be3e8706490c0e8` 的 `qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors`；Z 使用 `BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1` 固定 revision `f3b6fc678771ca5a983c9dd4d5946f666c14c467` 的 BF16 `model.safetensors`，保存为 `qwen_3_4b_z_image_abliterated_v1.safetensors`。沿用原扩散模型、VAE、采样参数和图片参考接线，视频编码器继续使用原权重。两套流程均直接编码用户提示词，不接入 Prompt Enhancer 或生成尾部。
+
+本轮读取新旧公开权重的 safetensors 头，核对模型权重键及形状一致；H3 保留 0–49 共50层与完整视觉编码器，条件维度5120，token embedding由原BF16变为INT8；Z的398个张量均为BF16、36层、条件维度2560。固定版本ComfyUI的模型识别与条件编码节点已静态核对，本机两套模型的文生图和图片编辑共4条工作流接线核对通过，编码器文件名与下载目标一致，提示词原文保留。没有新增依赖或测试文件。
+
+通过现有Modal CPU准备函数下载两份新编码器，分别为8,044,982,080及26,363,476,151字节，文件大小及safetensors头/数据区边界校验通过；保存在已有模型Volume，原权重文件保留。随后更新Modal部署，部署后的 `model_status` 对两套工作流均返回 `ready=true`，记录的仓库、revision和编码器文件名与本地定义一致。网站健康检查正常；部署前两次只读确认没有排队或运行中的任务。本轮只同步服务器相关GPU源码与说明，网站沿用已有接口和页面。原GPU源码及状态文档备份在 `/opt/modal-video-studio/backups/image-encoders-20261210-01/source-before.tar.gz`，部署缓存记录保存在 `/opt/modal-video-studio/work/image-encoders-20261210-01/deployed-cache.json`。
+
+本轮未调用GPU生成。新编码器的实际画质、提示词遵从、减少拒绝的效果、显存和耗时尚未实测；社区模型标签和作者测量不作为本项目完全无审查的保证。上述文件与接线核对不能替代生成效果实测。本轮代码尚未提交或推送Git。
+
 ### 2026-12-10 · 生图参数开放（已部署）
 
 承接上一聊天最后的请求：用户认为 H3-Image `255be96de65749ba97e243b856a5632a` 与 Z-Image `3fb72e586b77400a9c4a5420749b584e` 的提示词遵从不足，希望调整实际参数。修改前基线为已提交的 `c79c681`。两套模型开放步数、CFG、采样器与调度器；Z 另开放负面提示词、Shift、编辑重绘强度。H3 保留默认6步/CFG1与官方参考图条件，不提供未接入的温度、负面提示词或重绘强度。增加参数不代表已证明改善提示词遵从。

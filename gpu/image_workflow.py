@@ -14,6 +14,8 @@ H3_IMAGE_WORKFLOW = "h3-image"
 IMAGE_WORKFLOWS = {IMAGE_WORKFLOW, H3_IMAGE_WORKFLOW}
 IMAGE_MODEL = "Z-Image"
 H3_IMAGE_MODEL = "MiniMax H3-Image"
+IMAGE_TEXT_ENCODER = "qwen_3_4b_z_image_abliterated_v1.safetensors"
+H3_IMAGE_TEXT_ENCODER = "qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors"
 H3_IMAGE_COMFY_COMMIT = "989d93d0d968e704c589ce0146bb18c77f6b50cc"
 MAX_IMAGE_REFERENCE_IMAGES = 16
 IMAGE_PRESETS = tuple(
@@ -58,6 +60,42 @@ H3_IMAGE_CFG = 1.0
 IMAGE_JOB_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 MAX_ENCODED_IMAGE_LENGTH = 4 * ((10 * 1024 * 1024 + 2) // 3)
 Z_IMAGE_EDIT_DENOISE = 0.55
+IMAGE_LORA_STRENGTH_LIMITS = {"min": 0, "max": 2, "step": 0.05}
+IMAGE_LORAS = {
+    IMAGE_WORKFLOW: {
+        "z-realism": {
+            "label": "写实增强", "description": "偏写实肤质与摄影光影；以 Turbo 训练，基础版效果待实测。",
+            "trigger": "Realism", "default_strength": 0.6,
+            "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
+            "repo": "suayptalha/Z-Image-Turbo-Realism-LoRA", "revision": "8dc179cb56844d4ddc6e4527c30e98347eeae971",
+            "source_filename": "pytorch_lora_weights.safetensors", "filename": "z-image-realism.safetensors", "size": 85094800,
+        },
+        "z-hands": {
+            "label": "手部优化", "description": "针对手部形态与细节的社区 LoRA，效果待实测。",
+            "trigger": "", "default_strength": 0.6,
+            "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
+            "repo": "o3oyilin/Z-Image-Hands-LoRA_V2", "revision": "1c59477091770d7dcbf61e4339df2cc54432958e",
+            "source_filename": "【Z-Image】手部优化 _ 手部细节 Z-Image-Hands-LoRA_V2.safetensors",
+            "filename": "z-image-hands-v2.safetensors", "size": 170127328,
+        },
+    },
+    H3_IMAGE_WORKFLOW: {
+        "h3-people-realism": {
+            "label": "人像写实", "description": "偏近景人脸、肤质与光影；以视频训练，生图效果待实测。",
+            "trigger": "r34l1sm", "default_strength": 0.7,
+            "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
+            "repo": "fal/MiniMax-H3-Realism-People-LoRA", "revision": "039cc8579d7aa357a882d7f4111b25da4f72dccc",
+            "source_filename": "h3-realism-people-t2v-i2v-r2v.safetensors", "filename": "h3-people-realism.safetensors", "size": 131229656,
+        },
+        "h3-pose-transfer": {
+            "label": "普通姿态迁移", "description": "用于图片编辑：图1放姿势参考，图2放目标人物。",
+            "trigger": "", "default_strength": 1.0,
+            "modes": (IMAGE_EDIT_MODE,), "min_reference_images": 2,
+            "repo": "Z4z3/Minimax-H3-Image-Pose-Transfer-Lora", "revision": "fade0973a1a8532f2a46e35e1c04e534a9cff956",
+            "source_filename": "minimax-h3-image_pose-transfer_v2.safetensors", "filename": "h3-image-pose-transfer-v2.safetensors", "size": 298292984,
+        },
+    },
+}
 IMAGE_PARAMETER_LIMITS = {
     "steps": {"min": 1, "max": 100, "step": 1},
     "cfg": {"min": 0, "max": 100, "step": 0.1},
@@ -102,8 +140,12 @@ def default_image_parameters(workflow: str, mode: str) -> dict:
 
 
 def image_parameter_options(workflow: str) -> dict:
-    defaults = {mode: default_image_parameters(workflow, mode) for mode in sorted(IMAGE_MODES)}
+    defaults = {mode: {**default_image_parameters(workflow, mode), "loras": []} for mode in sorted(IMAGE_MODES)}
     return {"defaults": defaults, "samplers": IMAGE_SAMPLERS, "schedulers": IMAGE_SCHEDULERS,
+            "loras": [{"id": lora_id, **{key: value[key] for key in (
+                "label", "description", "trigger", "default_strength", "modes", "min_reference_images",
+            )}} for lora_id, value in IMAGE_LORAS[workflow].items()],
+            "lora_strength_limits": IMAGE_LORA_STRENGTH_LIMITS,
             "limits": {name: limits for name, limits in IMAGE_PARAMETER_LIMITS.items()
                        if any(name in parameters for parameters in defaults.values())}}
 
@@ -114,7 +156,7 @@ def normalize_image_parameters(workflow: str, mode: str, values: object = None) 
         return defaults
     if not isinstance(values, dict):
         raise ValueError("生图参数必须是对象")
-    unsupported = set(values) - defaults.keys()
+    unsupported = set(values) - defaults.keys() - {"loras"}
     if unsupported:
         raise ValueError("当前模型或模式不支持这些生图参数：" + ", ".join(sorted(map(str, unsupported))))
     parameters = {**defaults, **values}
@@ -133,7 +175,33 @@ def normalize_image_parameters(workflow: str, mode: str, values: object = None) 
     if "negative_prompt" in parameters and (not isinstance(parameters["negative_prompt"], str)
                                               or len(parameters["negative_prompt"]) > 2000):
         raise ValueError("负面提示词必须是最多 2000 字符的文本")
+    if "loras" in parameters:
+        if not isinstance(parameters["loras"], list):
+            raise ValueError("LoRA 选择必须是列表")
+        selected, seen = [], set()
+        for selection in parameters["loras"]:
+            if not isinstance(selection, dict) or set(selection) != {"id", "strength"}:
+                raise ValueError("每个 LoRA 必须包含 id 和 strength")
+            lora_id, strength = selection["id"], selection["strength"]
+            if not isinstance(lora_id, str) or lora_id not in IMAGE_LORAS[workflow]:
+                raise ValueError("该 LoRA 不适用于当前生图模型")
+            if mode not in IMAGE_LORAS[workflow][lora_id]["modes"]:
+                raise ValueError("该 LoRA 不支持当前生成方式")
+            if lora_id in seen:
+                raise ValueError("不能重复选择同一个 LoRA")
+            if type(strength) not in (int, float) or not IMAGE_LORA_STRENGTH_LIMITS["min"] <= strength <= IMAGE_LORA_STRENGTH_LIMITS["max"]:
+                raise ValueError("LoRA 强度必须是 0–2 之间的数字")
+            selected.append({"id": lora_id, "strength": float(strength)})
+            seen.add(lora_id)
+        parameters["loras"] = selected
     return parameters
+
+
+def validate_image_lora_references(workflow: str, parameters: dict, reference_count: int) -> None:
+    for selection in parameters.get("loras", []):
+        lora = IMAGE_LORAS[workflow][selection["id"]]
+        if reference_count < lora["min_reference_images"]:
+            raise ValueError(f"{lora['label']}需要至少 {lora['min_reference_images']} 张参考图")
 
 
 def image_size_options(workflow: str) -> dict:
@@ -217,6 +285,7 @@ def validate_image_payload(payload: object) -> dict:
     request = dict(payload)
     if "image_parameters" in request:
         request["image_parameters"] = normalize_image_parameters(workflow, mode, request["image_parameters"])
+        validate_image_lora_references(workflow, request["image_parameters"], len(references))
     return request
 
 
@@ -230,7 +299,7 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
     if request["workflow"] == H3_IMAGE_WORKFLOW:
         graph = {
             "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
-            "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "type": "minimax", "device": "default"}},
+            "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": H3_IMAGE_TEXT_ENCODER, "type": "minimax", "device": "default"}},
             "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_image_vae_fp16.safetensors"}},
             "conditioning": {"class_type": "MiniMaxH3ImageConditioning", "inputs": {
                 "clip": ["clip", 0], "vae": ["vae", 0], "prompt": request["prompt"],
@@ -248,10 +317,11 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
         }
         graph.update({f"reference_{index + 1}": {"class_type": "LoadImage", "inputs": {"image": name}}
                       for index, name in enumerate(names)})
+        add_image_loras(graph, request["workflow"], parameters.get("loras", []))
         return graph
     graph = {
         "model": {"class_type": "UNETLoader", "inputs": {"unet_name": "z_image_bf16.safetensors", "weight_dtype": "default"}},
-        "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
+        "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": IMAGE_TEXT_ENCODER, "type": "lumina2", "device": "default"}},
         "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
         "positive": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": request["prompt"]}},
         "negative": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": parameters["negative_prompt"]}},
@@ -271,7 +341,21 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
                             "width": request["width"], "height": request["height"], "crop": "center"}}
         graph["latent"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["resize", 0], "vae": ["vae", 0]}}
         graph["sampler"]["inputs"]["denoise"] = parameters["denoise"]
+    add_image_loras(graph, request["workflow"], parameters.get("loras", []))
     return graph
+
+
+def add_image_loras(graph: dict, workflow: str, selections: list[dict]) -> None:
+    model = ["model", 0]
+    for index, selection in enumerate(selections):
+        node_id = f"lora_{index + 1}"
+        graph[node_id] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model, "lora_name": IMAGE_LORAS[workflow][selection["id"]]["filename"],
+            "strength_model": selection["strength"],
+        }}
+        model = [node_id, 0]
+    target = "sampler" if workflow == H3_IMAGE_WORKFLOW else "sampling"
+    graph[target]["inputs"]["model"] = model
 
 
 def find_image_output(history: dict, prompt_id: str, output_root: Path, job_id: str) -> Path:

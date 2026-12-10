@@ -15,7 +15,7 @@ import UsagePage from './UsagePage';
 import ShareKeysPage from './ShareKeysPage';
 import ReferenceInputs, { JobMaterials, MediaPreview } from './ReferenceInputs';
 import { DEFAULT_DURATION_SECONDS, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS, VIDEO_FPS, autoImageSize, imageSizeError, framesForDuration, emptyMaterials, isImageMode, isReferenceMode, jobMaterials, jobMode, materialError, materialPayload, materialsFromJob, modeInfo, modelForMode, modes } from './generation-modes';
-import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type ImageParameterOptions, type ImageParameters, type ImageSizeOptions, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus, type Upload } from './types';
+import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type ImageLoraOption, type ImageParameterOptions, type ImageParameters, type ImageSizeOptions, type Job, type JobStatus, type MaterialSelection, type Preset, type SessionIdentity, type SessionResponse, type StudioStatus, type Upload } from './types';
 
 const activeStatuses: JobStatus[] = ['queued', 'starting', 'running', 'recovering'];
 const WORKS_PAGE_SIZE = 30;
@@ -45,6 +45,7 @@ const IMAGE_SIZE_MODES: { id: ImageSizeMode; label: string }[] = [
 ];
 const IMAGE_SIZE_LEVELS = ['1K', '2K', '4K'];
 const IMAGE_PARAMETER_LABELS: Record<string, string> = { steps: '采样步数', cfg: '提示词引导（CFG）', shift: '采样偏移（Shift）', denoise: '重绘强度' };
+type ImageLoraDraft = { id: string; strength: string };
 
 function presetOrientation(preset: Pick<Preset, 'width' | 'height'>) {
   return preset.width === preset.height ? 'square' : preset.width > preset.height ? 'landscape' : 'portrait';
@@ -211,6 +212,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const [imageOptions, setImageOptions] = useState<Record<string, ImageSizeOptions>>({});
   const [imageParameterOptions, setImageParameterOptions] = useState<Record<string, ImageParameterOptions>>({});
   const [imageParameterDrafts, setImageParameterDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [imageLoraDrafts, setImageLoraDrafts] = useState<Record<string, ImageLoraDraft[]>>({});
   const [workflows, setWorkflows] = useState<WorkflowOption[]>([]);
   const [gpus, setGpus] = useState<string[]>([]);
   const [gpu, setGpu] = useState('');
@@ -426,9 +428,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       setImageSizeMode(job.preset_id === 'image-auto' ? 'auto' : 'custom');
       setImageWidth(String(job.width));
       setImageHeight(String(job.height));
-      if (job.image_parameters) setImageParameterDrafts(current => ({ ...current,
-        [`${job.workflow}:${jobMode(job)}`]: Object.fromEntries(Object.entries(job.image_parameters!).map(([name, value]) => [name, String(value)])),
-      }));
+      if (job.image_parameters) restoreImageParameters(job.workflow, jobMode(job), job.image_parameters);
     } else setPresetId(presets.some(preset => preset.id === job.preset_id) ? job.preset_id : presets[0]?.id || 'preview');
     setSeed(String(job.seed));
     if (!isImageMode(jobMode(job))) setDuration(String(Math.floor(job.num_frames / job.fps)));
@@ -458,9 +458,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       if (target === 'image-edit') {
         setImageSizeMode('auto');
         setGpu(job.workflow === 'h3-image' ? 'H100' : job.gpu);
-        if (job.image_parameters) setImageParameterDrafts(current => ({ ...current,
-          [`${job.workflow}:image-edit`]: Object.fromEntries(Object.entries(job.image_parameters!).map(([name, value]) => [name, String(value)])),
-        }));
+        if (job.image_parameters) restoreImageParameters(job.workflow, 'image-edit', job.image_parameters);
       } else {
         const matchingPreset = presets.find(preset => preset.width === job.width && preset.height === job.height)
           || presets.find(preset => presetOrientation(preset) === presetOrientation(job));
@@ -501,6 +499,27 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     setImageParameterDrafts(current => ({ ...current, [key]: { ...current[key], [name]: value } }));
   }
 
+  function restoreImageParameters(targetWorkflow: string, targetMode: GenerationMode, parameters: ImageParameters) {
+    const key = `${targetWorkflow}:${targetMode}`;
+    setImageParameterDrafts(current => ({ ...current, [key]: Object.fromEntries(
+      Object.entries(parameters).filter(([name]) => name !== 'loras').map(([name, value]) => [name, String(value)]),
+    ) }));
+    setImageLoraDrafts(current => ({ ...current, [key]: (parameters.loras ?? []).map(value => ({ id: value.id, strength: String(value.strength) })) }));
+  }
+
+  function toggleImageLora(lora: ImageLoraOption, enabled: boolean) {
+    const key = `${workflow}:${mode}`;
+    setImageLoraDrafts(current => ({ ...current, [key]: enabled
+      ? [...(current[key] ?? []), { id: lora.id, strength: String(lora.default_strength) }]
+      : (current[key] ?? []).filter(value => value.id !== lora.id),
+    }));
+  }
+
+  function changeImageLoraStrength(id: string, strength: string) {
+    const key = `${workflow}:${mode}`;
+    setImageLoraDrafts(current => ({ ...current, [key]: (current[key] ?? []).map(value => value.id === id ? { id, strength } : value) }));
+  }
+
   async function logout() {
     setLoggingOut(true);
     try { await request('/auth/logout', { method: 'POST' }); onLogout(); }
@@ -518,13 +537,16 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const isImageGeneration = isImageMode(mode);
   const parameterOptions = imageParameterOptions[workflow];
   const parameterDefaults = parameterOptions?.defaults[mode === 'image-edit' ? 'image-edit' : 'text-image'];
+  const loraDraft = imageLoraDrafts[`${workflow}:${mode}`] ?? [];
+  const availableLoras = parameterOptions?.loras.filter(lora => lora.modes.includes(mode)) ?? [];
   const parameterDraft = parameterDefaults ? {
-    ...Object.fromEntries(Object.entries(parameterDefaults).map(([name, value]) => [name, String(value)])),
+    ...Object.fromEntries(Object.entries(parameterDefaults).filter(([name]) => name !== 'loras').map(([name, value]) => [name, String(value)])),
     ...imageParameterDrafts[`${workflow}:${mode}`],
   } : null;
-  const imageParameters = parameterDefaults && parameterDraft ? Object.fromEntries(
-    Object.entries(parameterDefaults).map(([name, value]) => [name, typeof value === 'number' ? Number(parameterDraft[name]) : parameterDraft[name]]),
-  ) as unknown as ImageParameters : null;
+  const imageParameters = parameterDefaults && parameterDraft ? {
+    ...Object.fromEntries(Object.entries(parameterDefaults).filter(([name]) => name !== 'loras').map(([name, value]) => [name, typeof value === 'number' ? Number(parameterDraft[name]) : parameterDraft[name]])),
+    loras: loraDraft.map(value => ({ id: value.id, strength: Number(value.strength) })),
+  } as unknown as ImageParameters : null;
   let parameterError = '';
   if (isImageGeneration && parameterOptions && parameterDefaults && parameterDraft) {
     for (const [name, limits] of Object.entries(parameterOptions.limits)) {
@@ -537,6 +559,15 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     }
     if (!parameterError && !parameterOptions.samplers.includes(parameterDraft.sampler_name)) parameterError = '请选择可用采样器。';
     if (!parameterError && !parameterOptions.schedulers.includes(parameterDraft.scheduler)) parameterError = '请选择可用调度器。';
+    for (const selection of loraDraft) {
+      if (parameterError) break;
+      const lora = availableLoras.find(value => value.id === selection.id);
+      const limits = parameterOptions.lora_strength_limits;
+      const strength = Number(selection.strength);
+      if (!lora) parameterError = '所选 LoRA 不支持当前生成方式。';
+      else if (!selection.strength.trim() || !Number.isFinite(strength) || strength < limits.min || strength > limits.max) parameterError = `${lora.label}强度应为 ${limits.min}–${limits.max} 之间的数字。`;
+      else if (materials.images.length < lora.min_reference_images) parameterError = `${lora.label}需要至少 ${lora.min_reference_images} 张参考图。`;
+    }
   }
   const currentPreset = presets.find(preset => preset.id === presetId);
   const presetTab = currentPreset ? presetOrientation(currentPreset) : 'landscape';
@@ -724,6 +755,19 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
                       {parameterOptions.schedulers.map(name => <option key={name} value={name}>{name}</option>)}
                     </select></div>
                   </div>
+                  <fieldset className="image-lora-list"><legend>LoRA 附加模型 <span>可选，默认关闭</span></legend>
+                    {availableLoras.map(lora => {
+                      const selectedLora = loraDraft.find(value => value.id === lora.id);
+                      return <div className="image-lora-row" key={lora.id}>
+                        <label className="image-lora-choice" htmlFor={`image-lora-${lora.id}`}><input id={`image-lora-${lora.id}`} type="checkbox" checked={!!selectedLora}
+                          onChange={event => toggleImageLora(lora, event.target.checked)} disabled={submitting} />{lora.label}</label>
+                        <div className="image-lora-strength"><label htmlFor={`image-lora-strength-${lora.id}`}>强度</label><input id={`image-lora-strength-${lora.id}`} type="number" inputMode="decimal"
+                          min={parameterOptions.lora_strength_limits.min} max={parameterOptions.lora_strength_limits.max} step={parameterOptions.lora_strength_limits.step}
+                          value={selectedLora?.strength ?? String(lora.default_strength)} onChange={event => changeImageLoraStrength(lora.id, event.target.value)} disabled={submitting || !selectedLora} /></div>
+                        <p>{lora.description}{lora.trigger && <> 触发词：<code>{lora.trigger}</code>，请自行加入画面描述。</>}</p>
+                      </div>;
+                    })}
+                  </fieldset>
                   {parameterDefaults.negative_prompt !== undefined && <div className="image-negative-field"><label htmlFor="image-negative-prompt">负面提示词 <span>可选</span></label>
                     <textarea id="image-negative-prompt" rows={3} maxLength={2000} value={parameterDraft.negative_prompt} onChange={event => changeImageParameter('negative_prompt', event.target.value)} placeholder="描述不希望出现的元素" disabled={submitting} />
                   </div>}
@@ -746,7 +790,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
         <section className="result-panel" id="current-result" aria-label="本次生成预览">
           {currentJob ? <>
-            {page === 'studio' && <JobDetail job={currentJob} now={now} onReuse={() => reuse(currentJob)} onUseImage={target => void useGeneratedImage(currentJob, target)} onRecover={() => void updateJob(currentJob, 'recover')} busy={busyId === currentJob.id} title="本次生成" />}
+            {page === 'studio' && <JobDetail job={currentJob} now={now} loraOptions={imageParameterOptions[currentJob.workflow]?.loras ?? []} onReuse={() => reuse(currentJob)} onUseImage={target => void useGeneratedImage(currentJob, target)} onRecover={() => void updateJob(currentJob, 'recover')} busy={busyId === currentJob.id} title="本次生成" />}
             <div className="result-footer"><p>任务和作品会保存在“{worksTitle}”，离开工作台后仍可查看。</p><button type="button" className="text-button" onClick={() => setPage('works')}>查看{worksTitle}<ArrowRight size={14} /></button>
               {currentJob.status === 'queued' && <button type="button" className="secondary-button" disabled={busyId === currentJob.id} onClick={() => void updateJob(currentJob, 'cancel')}>{busyId === currentJob.id ? <LoaderCircle className="spin" size={14} /> : <X size={14} />}取消排队</button>}
             </div>
@@ -797,7 +841,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
     {toast && <div className="toast" role="status"><Info size={17} /><span>{toast}</span><button aria-label="关闭提示" onClick={() => setToast('')}><X size={15} /></button></div>}
     {showUnusedUploads && <Modal label="清理闲置素材" onClose={() => setShowUnusedUploads(false)}><UnusedUploads draftIds={draftIds} /></Modal>}
-    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} onReuse={() => reuse(selected)} onUseImage={target => void useGeneratedImage(selected, target)} onRecover={() => void updateJob(selected, 'recover')} busy={busyId === selected.id} title="作品详情" /></Modal>}
+    {selected && <Modal label="作品详情" onClose={() => setSelectedId(null)} wide><JobDetail job={selected} now={now} loraOptions={imageParameterOptions[selected.workflow]?.loras ?? []} onReuse={() => reuse(selected)} onUseImage={target => void useGeneratedImage(selected, target)} onRecover={() => void updateJob(selected, 'recover')} busy={busyId === selected.id} title="作品详情" /></Modal>}
     {deleteJob && <Modal label="删除作品" onClose={() => { if (!busyId) setDeleteJob(null); }}>
       <div className="delete-dialog"><span className="delete-icon"><Trash2 size={23} /></span><h2>删除这条{deleteJob.status === 'succeeded' ? '作品' : '记录'}？</h2><p>对应的作品文件与记录会移除，已记录的用量会保留。删除后无法恢复，请先下载想保留的作品。</p><div className="dialog-actions"><button className="secondary-button" onClick={() => setDeleteJob(null)} disabled={busyId === deleteJob.id}>保留</button><button className="danger-button" onClick={() => void remove()} disabled={busyId === deleteJob.id}>{busyId === deleteJob.id ? <LoaderCircle className="spin" size={16} /> : <Trash2 size={16} />}确认删除</button></div></div>
     </Modal>}
@@ -930,7 +974,7 @@ function UnusedUploads({ draftIds }: { draftIds: Set<string> }) {
   </section>;
 }
 
-function JobDetail({ job, now, onReuse, onUseImage, onRecover, busy, title }: { job: Job; now: number; onReuse: () => void; onUseImage: (target: ImageUse) => void; onRecover: () => void; busy: boolean; title: string }) {
+function JobDetail({ job, now, loraOptions, onReuse, onUseImage, onRecover, busy, title }: { job: Job; now: number; loraOptions: ImageLoraOption[]; onReuse: () => void; onUseImage: (target: ImageUse) => void; onRecover: () => void; busy: boolean; title: string }) {
   const isImage = job.output_type === 'image';
   const [viewingImage, setViewingImage] = useState(false);
   useEffect(() => setViewingImage(false), [job.id]);
@@ -951,6 +995,8 @@ function JobDetail({ job, now, onReuse, onUseImage, onRecover, busy, title }: { 
         {isImage && job.image_parameters && <>
           {Object.entries(IMAGE_PARAMETER_LABELS).filter(([name]) => name in job.image_parameters!).map(([name, label]) => <div key={name}><dt>{label}</dt><dd>{String(job.image_parameters![name as keyof ImageParameters])}</dd></div>)}
           <div><dt>采样器</dt><dd>{job.image_parameters.sampler_name}</dd></div><div><dt>调度器</dt><dd>{job.image_parameters.scheduler}</dd></div>
+          <div className="detail-loras"><dt>LoRA 附加模型</dt><dd>{job.image_parameters.loras?.length ? job.image_parameters.loras.map(selection =>
+            <span key={selection.id}>{loraOptions.find(value => value.id === selection.id)?.label ?? selection.id} · 强度 {selection.strength}</span>) : '未启用'}</dd></div>
           {job.image_parameters.negative_prompt !== undefined && <div className="detail-negative-prompt"><dt>负面提示词</dt><dd>{job.image_parameters.negative_prompt || '未设置'}</dd></div>}
         </>}
         {job.reference_video_id && <div><dt>原视频声音</dt><dd>{job.reference_video_use_audio ? '参与参考' : '不参与参考'}</dd></div>}

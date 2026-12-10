@@ -126,11 +126,12 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 ## Z-Image 模型缓存
 
-在 Modal CPU 函数准备生图权重，Oracle 仅保存网站数据和结果。文件来自公开 `Comfy-Org/z_image`，固定 revision `94d47a468ec820d29a5dc09d4642539d76d49542`，包括以下三项。
+在 Modal CPU 函数准备生图权重，Oracle 仅保存网站数据和结果。扩散模型与 VAE 来自公开 `Comfy-Org/z_image`，固定 revision `94d47a468ec820d29a5dc09d4642539d76d49542`。
 
 - `split_files/diffusion_models/z_image_bf16.safetensors`
-- `split_files/text_encoders/qwen_3_4b.safetensors`
 - `split_files/vae/ae.safetensors`
+
+文本编码器使用社区 [BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1](https://huggingface.co/BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1) 的 BF16 `model.safetensors`，固定 revision `f3b6fc678771ca5a983c9dd4d5946f666c14c467`，保存为 `text_encoders/qwen_3_4b_z_image_abliterated_v1.safetensors`。它与原 Qwen3-4B 编码器的 398 个张量键、形状和精度一致，使用现有 `CLIPLoader`；Z-Image 扩散模型仍为基础版 BF16。
 
 ```powershell
 # CPU 下载并校验 Z-Image 文件，保存在现有模型 Volume。
@@ -139,11 +140,11 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 生图使用 `mode="text-image"`、`workflow="z-image"`。该工作流接受 L40S 或 H100，不需要 SageAttention。它与 H3 共用现有 `VideoWorker` 和单执行器队列，切换模型时停止旧 ComfyUI 进程，再启动新进程。模型加载、排队及启动时间按真实任务记录。2026-12-09已完成一张L40S竖屏人像，工作流含权重加载36.588秒，worker方法60.120秒，H100及其余两档生图尚未实测。完整测量条件和费用口径见 `docs/STATE.md`。
 
-生图链路没有额外关键词审核。官方资料未保证模型完全无审查，模型对具体内容的表现须以实际结果为准。
+生图链路原样传入提示词，不加载 Prompt Enhancer。社区编码器的减少拒绝表现由作者报告，不能当作本项目的生成效果实测或完全无审查保证。
 
 ## H3-Image 模型缓存与运行
 
-使用公开 `Comfy-Org/MiniMax-H3-Image` 固定 revision `bacff39403ac8e4a4cb6e34d5a130455b3da3bf2` 的 INT8 ConvRot 扩散模型、INT8 ConvRot Qwen3-VL-32B 文本编码器和 FP16 图片 VAE，三份文件合计 49.29 GB（约 45.9 GiB）。文件大小不能直接视为推理峰值显存。
+扩散模型与 FP16 图片 VAE 使用公开 `Comfy-Org/MiniMax-H3-Image` 固定 revision `bacff39403ac8e4a4cb6e34d5a130455b3da3bf2`。条件编码器使用社区 [ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot](https://huggingface.co/ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot) 的 `qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors`，固定 revision `e8967f6a39ea5b4939a1aff81be3e8706490c0e8`。保留 H3 所需的 0–49 层与完整视觉编码器，所有模型权重键及形状与原编码器一致；新文件的 token embedding 使用 INT8。沿用现有 `CLIPLoader(type=minimax)`，不加载生成尾部或提示词增强器。三份文件合计 48.51 GB（约 45.2 GiB），文件大小不能直接视为推理峰值显存。
 
 ```powershell
 .\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_image_models --workflow h3-image
@@ -154,6 +155,21 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 原 H3 视频与 Z-Image 保留 ComfyUI `1332fabfcc507aa7c548cd5152071ed494c207e8`；H3-Image 使用独立目录中的 ComfyUI 0.45.0，固定 commit `989d93d0d968e704c589ce0146bb18c77f6b50cc`。同一 GPU 运行镜像包含两份源码，共用已有 Torch 与依赖；两版 requirements 仅工作流模板包版本不同，此处直接构建 API 图，无需新增模板包。仍使用同一个 `VideoWorker`，一次只启动一个 ComfyUI 进程，切模型时先停止原进程。
 
 官方资料：[模型卡](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image)、[ComfyUI 教程](https://docs.comfy.org/tutorials/image/minimax/minimax-h3-image)、[许可](https://huggingface.co/MiniMaxAI/MiniMax-H3-Image/blob/main/LICENSE)。用户已确认有向朋友开放所需的书面授权。官方速度描述不代表本项目 H100 实测；当前验收范围以 `docs/STATE.md` 为准。
+
+## 生图 LoRA
+
+生图参数可勾选以下通用 LoRA 并调整强度，默认全部关闭。列表和强度作为 `image_parameters.loras` 保存、查看和沿用；使用已有 `LoraLoaderModelOnly`，只加载扩散模型补充权重，提示词原文保留。触发词需要用户自行写入画面描述。
+
+| 模型 | LoRA | 触发词 | 勾选后的试用强度 |
+| --- | --- | --- | --- |
+| Z-Image | [写实增强](https://huggingface.co/suayptalha/Z-Image-Turbo-Realism-LoRA) | `Realism` | 0.6 |
+| Z-Image | [手部优化](https://huggingface.co/o3oyilin/Z-Image-Hands-LoRA_V2) | 作者未提供 | 0.6 |
+| H3-Image | [人像写实](https://huggingface.co/fal/MiniMax-H3-Realism-People-LoRA) | `r34l1sm` | 0.7 |
+| H3-Image | [普通姿态迁移](https://huggingface.co/Z4z3/Minimax-H3-Image-Pose-Transfer-Lora) | 不需要 | 1.0 |
+
+这些强度是本项目试用起点，不是本轮画质实测结论。Z 写实 LoRA 以 Turbo 训练；H3 人像写实以视频训练，其104个注意力投影键与形状均匹配图像底座，但生图效果尚未实测。Z 两份 LoRA 各240个投影通过固定 ComfyUI 的 Z-Image 映射核对；H3 姿态迁移200个投影匹配图像版。姿态迁移只支持图片编辑，至少两张图，图1放普通姿势参考，图2放目标人物。
+
+仓库、固定 revision、源文件名和字节数集中在 `gpu/image_workflow.py` 的 `IMAGE_LORAS`。现有 `prepare_image_models` CPU 函数按工作流准备底座与两份 LoRA，保存到已有模型 Volume 的 `models/loras/`，不拉取整个镜像库。生成只校验本任务选中的 LoRA，未选中时保持原工作流；参数限制见 `docs/API.md`。当前真实生成验收范围见 `docs/STATE.md`。
 
 ## 按任务选择显卡与加速工作流
 

@@ -9,20 +9,33 @@ from pathlib import Path
 
 from gpu.workflow import COMFY_COMMIT, FP8_MODEL, TURBO_LORA, model_files
 from gpu.options import FP8, TURBO
-from gpu.image_workflow import IMAGE_WORKFLOW, H3_IMAGE_WORKFLOW, IMAGE_MODEL, H3_IMAGE_MODEL
+from gpu.image_workflow import (
+    IMAGE_WORKFLOW, H3_IMAGE_WORKFLOW, IMAGE_MODEL, H3_IMAGE_MODEL,
+    IMAGE_TEXT_ENCODER, H3_IMAGE_TEXT_ENCODER,
+    IMAGE_LORAS,
+)
 
 MANIFEST = "model-manifest.json"
 IMAGE_REVISION = "94d47a468ec820d29a5dc09d4642539d76d49542"
+IMAGE_ENCODER_REVISION = "f3b6fc678771ca5a983c9dd4d5946f666c14c467"
+# Repository, revision, source filename, local filename, size.
 IMAGE_FILES = (
-    ("diffusion_models/z_image_bf16.safetensors", 12309866400),
-    ("text_encoders/qwen_3_4b.safetensors", 8044982048),
-    ("vae/ae.safetensors", 335304388),
+    ("Comfy-Org/z_image", IMAGE_REVISION, "split_files/diffusion_models/z_image_bf16.safetensors",
+     "diffusion_models/z_image_bf16.safetensors", 12309866400),
+    ("BennyDaBall/Qwen3-4b-Z-Image-Turbo-AbliteratedV1", IMAGE_ENCODER_REVISION, "model.safetensors",
+     f"text_encoders/{IMAGE_TEXT_ENCODER}", 8044982080),
+    ("Comfy-Org/z_image", IMAGE_REVISION, "split_files/vae/ae.safetensors",
+     "vae/ae.safetensors", 335304388),
 )
 H3_IMAGE_REVISION = "bacff39403ac8e4a4cb6e34d5a130455b3da3bf2"
+H3_IMAGE_ENCODER_REVISION = "e8967f6a39ea5b4939a1aff81be3e8706490c0e8"
 H3_IMAGE_FILES = (
-    ("diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors", 20979314802),
-    ("text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", 27141342152),
-    ("vae/minimax_h3_image_vae_fp16.safetensors", 1168505312),
+    ("Comfy-Org/MiniMax-H3-Image", H3_IMAGE_REVISION, "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors",
+     "diffusion_models/minimax_h3_image_pruned_int8_convrot.safetensors", 20979314802),
+    ("ethanfel/Qwen3-VL-32B-Ultra-Heretic-H3-ComfyUI-INT8-ConvRot", H3_IMAGE_ENCODER_REVISION, H3_IMAGE_TEXT_ENCODER,
+     f"text_encoders/{H3_IMAGE_TEXT_ENCODER}", 26363476151),
+    ("Comfy-Org/MiniMax-H3-Image", H3_IMAGE_REVISION, "vae/minimax_h3_image_vae_fp16.safetensors",
+     "vae/minimax_h3_image_vae_fp16.safetensors", 1168505312),
 )
 ACCELERATED_FILES = (
     (FP8, "Comfy-Org/MiniMax-H3", "54472221d27c695fca9621b0c3ed52f06c4af707",
@@ -58,26 +71,33 @@ def validate_safetensors(path: Path, expected_size: int) -> None:
         raise RuntimeError(f"模型数据区长度不符：{path.name}")
 
 
-def image_weights(root: Path, workflow: str = IMAGE_WORKFLOW, *, prepare: bool = False) -> dict:
+def image_weights(root: Path, workflow: str = IMAGE_WORKFLOW, *, prepare: bool = False, lora_ids: list[str] | tuple[str, ...] = ()) -> dict:
     if workflow == IMAGE_WORKFLOW:
-        selected, repo, revision, prefix, model = IMAGE_FILES, "Comfy-Org/z_image", IMAGE_REVISION, "split_files/", IMAGE_MODEL
+        selected, model = IMAGE_FILES, IMAGE_MODEL
     elif workflow == H3_IMAGE_WORKFLOW:
-        selected, repo, revision, prefix, model = H3_IMAGE_FILES, "Comfy-Org/MiniMax-H3-Image", H3_IMAGE_REVISION, "", H3_IMAGE_MODEL
+        selected, model = H3_IMAGE_FILES, H3_IMAGE_MODEL
     else:
         raise ValueError("生图工作流无效")
+    selected = list(selected)
+    for lora_id in lora_ids:
+        if lora_id not in IMAGE_LORAS[workflow]:
+            raise ValueError("该 LoRA 不适用于当前生图模型")
+        lora = IMAGE_LORAS[workflow][lora_id]
+        selected.append((lora["repo"], lora["revision"], lora["source_filename"], f"loras/{lora['filename']}", lora["size"]))
     files = []
-    for filename, size in selected:
+    for repo, revision, source_filename, filename, size in selected:
         target = root / "models" / filename
         if prepare and not target.is_file():
             from huggingface_hub import hf_hub_download
             downloaded = Path(hf_hub_download(
-                repo, prefix + filename,
+                repo, source_filename,
                 revision=revision, local_dir=root / workflow,
             ))
             target.parent.mkdir(parents=True, exist_ok=True)
             downloaded.replace(target)
         validate_safetensors(target, size)
-        files.append({"filename": filename, "revision": revision, "size": size})
+        files.append({"filename": filename, "repo": repo, "revision": revision,
+                      "source_filename": source_filename, "size": size})
     return {"ready": True, "model": model, "files": files}
 
 

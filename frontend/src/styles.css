@@ -191,6 +191,15 @@ button svg, a svg { flex-shrink: 0; }
 .advanced-content input::placeholder { color: #878682; }
 .advanced-content p { color: #83827e; font-size: 11px; margin-bottom: 0; line-height: 1.7; }
 .image-parameter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 10px; margin-bottom: 14px; }
+.image-lora-list { min-width: 0; margin: 0 0 14px; padding: 0; border: 0; }
+.image-lora-list legend { font-size: 12px; color: #565551; margin-bottom: 10px; }
+.image-lora-list legend span { margin-left: 5px; color: #777268; font-size: 11px; }
+.image-lora-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; gap: 8px 12px; padding: 12px 0; border-top: 1px solid #ecebe7; }
+.advanced-content .image-lora-choice { display: flex; align-items: center; gap: 8px; margin: 0; color: #565551; }
+.image-lora-choice input[type="checkbox"] { width: 15px; height: 15px; padding: 0; flex-shrink: 0; accent-color: #887454; }
+.advanced-content .image-lora-strength label { margin-bottom: 5px; }
+.advanced-content .image-lora-row p { grid-column: 1 / -1; margin: 0; }
+.image-lora-row code { color: #514e47; overflow-wrap: anywhere; }
 .image-negative-field textarea { display: block; resize: vertical; line-height: 1.7; }
 .advanced-content .image-parameter-hint { margin: 0 0 14px; }
 .form-error { display: flex; gap: 7px; align-items: flex-start; padding: 10px 11px; border: 1px solid #efd8cf; border-radius: 6px; background: #fff7f3; color: #ac5941; font-size: 12px; line-height: 1.7; margin: 12px 0; }
@@ -341,6 +350,8 @@ button svg, a svg { flex-shrink: 0; }
 .detail-properties dt { color: #8c8b87; font-size: 11px; margin-bottom: 7px; }
 .detail-properties dd { color: #72716d; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
 .detail-properties .detail-negative-prompt { grid-column: 1 / -1; }
+.detail-properties .detail-loras { grid-column: 1 / -1; }
+.detail-loras dd span { display: block; margin-bottom: 4px; }
 .detail-negative-prompt dd { white-space: pre-wrap; }
 .detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .detail-actions .primary-button, .detail-actions .secondary-button { font-size: 12px; min-height: 39px; }

@@ -22,7 +22,7 @@ from pathlib import Path
 import modal
 
 from gpu.models import accelerated_weights, check_model_cache, prepare_model_cache, image_weights
-from gpu.image_workflow import IMAGE_MODES, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, H3_IMAGE_COMFY_COMMIT, build_image_workflow, find_image_output, validate_image_payload
+from gpu.image_workflow import IMAGE_MODES, IMAGE_WORKFLOWS, IMAGE_LORAS, H3_IMAGE_WORKFLOW, H3_IMAGE_COMFY_COMMIT, build_image_workflow, find_image_output, validate_image_payload
 from gpu.options import ORIGINAL
 from gpu.resources import ContainerResourceSampler, WorkerResources, WorkerRuntime
 from gpu.workflow import COMFY_COMMIT, build_workflow, decode_image, decode_video, find_video_output, payload_mode, task_profile, validate_payload, validate_video_file
@@ -102,7 +102,7 @@ def model_status(profile: str = "base") -> dict:
     try:
         weights.reload()
         if profile in IMAGE_WORKFLOWS:
-            return image_weights(Path(WEIGHTS), profile)
+            return image_weights(Path(WEIGHTS), profile, lora_ids=list(IMAGE_LORAS[profile]))
         manifest = check_model_cache(Path(WEIGHTS), profile)
         return {"ready": True, "profile": profile, "comfy_commit": COMFY_COMMIT, "files": list(manifest["files"].values())}
     except (RuntimeError, ValueError, OSError) as exc:
@@ -112,8 +112,10 @@ def model_status(profile: str = "base") -> dict:
 @app.function(image=cpu_image, cpu=2, memory=8192, timeout=7200, max_containers=1, volumes={WEIGHTS: weights}, secrets=download_secrets, retries=0)
 def prepare_image_models(workflow: str = "z-image") -> dict:
     """Prepare pinned image weights on Modal CPU, with no GPU allocation."""
+    if workflow not in IMAGE_WORKFLOWS:
+        raise ValueError("生图工作流无效")
     weights.reload()
-    status = image_weights(Path(WEIGHTS), workflow, prepare=True)
+    status = image_weights(Path(WEIGHTS), workflow, prepare=True, lora_ids=list(IMAGE_LORAS[workflow]))
     weights.commit()
     return status
 
@@ -290,7 +292,9 @@ class VideoWorker:
             if needs_start:
                 weights.reload()
             if is_image:
-                image_weights(Path(WEIGHTS), workflow)
+                image_weights(Path(WEIGHTS), workflow, lora_ids=[
+                    selection["id"] for selection in request.get("image_parameters", {}).get("loras", [])
+                ])
             else:
                 check_model_cache(Path(WEIGHTS), profile)
             if accelerated:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from starlette.responses import JSONResponse
 
+JOB_REQUEST_MAX_BYTES = 64 * 1024
+
 
 class RequestLimitMiddleware:
     """Bound actual incoming bytes, including chunked bodies with no Content-Length.
@@ -64,6 +66,8 @@ class RequestLimitMiddleware:
 
 
 def request_limit(path: str, image_bytes: int, video_bytes: int) -> int:
+    if path == "/api/jobs":
+        return JOB_REQUEST_MAX_BYTES
     if path == "/api/uploads":
         return image_bytes + 1024 * 1024
     if path == "/api/uploads/video":

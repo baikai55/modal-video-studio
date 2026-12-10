@@ -58,6 +58,24 @@ H3_IMAGE_CFG = 1.0
 IMAGE_JOB_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 MAX_ENCODED_IMAGE_LENGTH = 4 * ((10 * 1024 * 1024 + 2) // 3)
 Z_IMAGE_EDIT_DENOISE = 0.55
+IMAGE_PARAMETER_LIMITS = {
+    "steps": {"min": 1, "max": 100, "step": 1},
+    "cfg": {"min": 0, "max": 100, "step": 0.1},
+    "shift": {"min": 0, "max": 100, "step": 0.1},
+    "denoise": {"min": 0, "max": 1, "step": 0.05},
+}
+# Stock choices are identical in the two pinned ComfyUI versions.
+IMAGE_SAMPLERS = (
+    "euler", "euler_cfg_pp", "euler_ancestral", "euler_ancestral_cfg_pp", "heun", "heunpp2",
+    "exp_heun_2_x0", "exp_heun_2_x0_sde", "dpm_2", "dpm_2_ancestral", "lms", "dpm_fast",
+    "dpm_adaptive", "dpmpp_2s_ancestral", "dpmpp_2s_ancestral_cfg_pp", "dpmpp_sde", "dpmpp_sde_gpu",
+    "dpmpp_2m", "dpmpp_2m_cfg_pp", "dpmpp_2m_sde", "dpmpp_2m_sde_gpu", "dpmpp_2m_sde_heun",
+    "dpmpp_2m_sde_heun_gpu", "dpmpp_3m_sde", "dpmpp_3m_sde_gpu", "ddpm", "lcm", "ipndm", "ipndm_v",
+    "deis", "cfgpp_ud10_ab", "res_multistep", "res_multistep_cfg_pp", "res_multistep_ancestral",
+    "res_multistep_ancestral_cfg_pp", "gradient_estimation", "gradient_estimation_cfg_pp", "er_sde",
+    "seeds_2", "seeds_3", "sa_solver", "sa_solver_pece", "ddim", "uni_pc", "uni_pc_bh2",
+)
+IMAGE_SCHEDULERS = ("simple", "sgm_uniform", "karras", "exponential", "ddim_uniform", "beta", "normal", "linear_quadratic", "kl_optimal")
 IMAGE_MIN_PIXELS = 512 * 512
 IMAGE_MAX_SIDE = 8192
 IMAGE_MAX_RATIO = 3
@@ -69,6 +87,53 @@ IMAGE_RATIO_SIZES = {
     "4K": {"1:1": (2880, 2880), "3:2": (3456, 2304), "2:3": (2304, 3456),
            "16:9": (3840, 2160), "9:16": (2160, 3840), "4:3": (3200, 2400), "3:4": (2400, 3200), "21:9": (3840, 1648)},
 }
+
+
+def default_image_parameters(workflow: str, mode: str) -> dict:
+    if workflow not in IMAGE_WORKFLOWS or mode not in IMAGE_MODES:
+        raise ValueError("生图模式或工作流无效")
+    if workflow == H3_IMAGE_WORKFLOW:
+        return {"steps": H3_IMAGE_STEPS, "cfg": H3_IMAGE_CFG, "sampler_name": "euler", "scheduler": "simple"}
+    parameters = {"steps": IMAGE_STEPS, "cfg": IMAGE_CFG, "sampler_name": "res_multistep",
+                  "scheduler": "simple", "shift": IMAGE_SHIFT, "negative_prompt": ""}
+    if mode == IMAGE_EDIT_MODE:
+        parameters["denoise"] = Z_IMAGE_EDIT_DENOISE
+    return parameters
+
+
+def image_parameter_options(workflow: str) -> dict:
+    defaults = {mode: default_image_parameters(workflow, mode) for mode in sorted(IMAGE_MODES)}
+    return {"defaults": defaults, "samplers": IMAGE_SAMPLERS, "schedulers": IMAGE_SCHEDULERS,
+            "limits": {name: limits for name, limits in IMAGE_PARAMETER_LIMITS.items()
+                       if any(name in parameters for parameters in defaults.values())}}
+
+
+def normalize_image_parameters(workflow: str, mode: str, values: object = None) -> dict:
+    defaults = default_image_parameters(workflow, mode)
+    if values is None:
+        return defaults
+    if not isinstance(values, dict):
+        raise ValueError("生图参数必须是对象")
+    unsupported = set(values) - defaults.keys()
+    if unsupported:
+        raise ValueError("当前模型或模式不支持这些生图参数：" + ", ".join(sorted(map(str, unsupported))))
+    parameters = {**defaults, **values}
+    for name, limits in IMAGE_PARAMETER_LIMITS.items():
+        if name not in parameters:
+            continue
+        value = parameters[name]
+        if (type(value) not in (int, float) or name == "steps" and type(value) is not int
+                or not limits["min"] <= value <= limits["max"]):
+            raise ValueError(f"生图参数 {name} 必须是 {limits['min']}–{limits['max']} 之间的{'整数' if name == 'steps' else '数字'}")
+        if name != "steps":
+            parameters[name] = float(value)
+    for name, options in (("sampler_name", IMAGE_SAMPLERS), ("scheduler", IMAGE_SCHEDULERS)):
+        if not isinstance(parameters[name], str) or parameters[name] not in options:
+            raise ValueError(f"生图参数 {name} 无效，请选择可用项")
+    if "negative_prompt" in parameters and (not isinstance(parameters["negative_prompt"], str)
+                                              or len(parameters["negative_prompt"]) > 2000):
+        raise ValueError("负面提示词必须是最多 2000 字符的文本")
+    return parameters
 
 
 def image_size_options(workflow: str) -> dict:
@@ -123,7 +188,7 @@ def image_presets(workflow: str) -> tuple[dict, ...]:
 
 def validate_image_payload(payload: object) -> dict:
     required = {"job_id", "prompt", "width", "height", "seed", "mode", "workflow"}
-    if not isinstance(payload, dict) or not required.issubset(payload) or set(payload) - required - {"gpu", "reference_images_base64"}:
+    if not isinstance(payload, dict) or not required.issubset(payload) or set(payload) - required - {"gpu", "reference_images_base64", "image_parameters"}:
         raise ValueError("生图参数缺失或包含不支持的字段")
     mode, workflow = payload["mode"], payload["workflow"]
     if not isinstance(mode, str) or not isinstance(workflow, str) or mode not in IMAGE_MODES or workflow not in IMAGE_WORKFLOWS:
@@ -149,11 +214,15 @@ def validate_image_payload(payload: object) -> dict:
         raise ValueError("生图显卡无效")
     if workflow == H3_IMAGE_WORKFLOW and payload.get("gpu") != "H100":
         raise ValueError("H3-Image 需要 H100 显卡")
-    return dict(payload)
+    request = dict(payload)
+    if "image_parameters" in request:
+        request["image_parameters"] = normalize_image_parameters(workflow, mode, request["image_parameters"])
+    return request
 
 
 def build_image_workflow(payload: dict, reference_image_names: list[str] | None = None) -> dict:
     request = validate_image_payload(payload)
+    parameters = request["image_parameters"] if "image_parameters" in request else default_image_parameters(request["workflow"], request["mode"])
     names = reference_image_names or []
     expected_names = [f"{request['job_id']}-ref-{index + 1}.png" for index in range(len(request.get("reference_images_base64", [])))]
     if names != expected_names:
@@ -171,8 +240,8 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
             "negative": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["conditioning", 0]}},
             "sampler": {"class_type": "KSampler", "inputs": {
                 "model": ["model", 0], "positive": ["conditioning", 0], "negative": ["negative", 0],
-                "latent_image": ["conditioning", 1], "seed": request["seed"], "steps": H3_IMAGE_STEPS,
-                "cfg": H3_IMAGE_CFG, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0,
+                "latent_image": ["conditioning", 1], "seed": request["seed"], "steps": parameters["steps"],
+                "cfg": parameters["cfg"], "sampler_name": parameters["sampler_name"], "scheduler": parameters["scheduler"], "denoise": 1.0,
             }},
             "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]}},
             "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": f"studio/{request['job_id']}"}},
@@ -185,13 +254,13 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
         "clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}},
         "vae": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
         "positive": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": request["prompt"]}},
-        "negative": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": ""}},
+        "negative": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": parameters["negative_prompt"]}},
         "latent": {"class_type": "EmptySD3LatentImage", "inputs": {"width": request["width"], "height": request["height"], "batch_size": 1}},
-        "sampling": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["model", 0], "shift": IMAGE_SHIFT}},
+        "sampling": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["model", 0], "shift": parameters["shift"]}},
         "sampler": {"class_type": "KSampler", "inputs": {
             "model": ["sampling", 0], "positive": ["positive", 0], "negative": ["negative", 0],
-            "latent_image": ["latent", 0], "seed": request["seed"], "steps": IMAGE_STEPS,
-            "cfg": IMAGE_CFG, "sampler_name": "res_multistep", "scheduler": "simple", "denoise": 1.0,
+            "latent_image": ["latent", 0], "seed": request["seed"], "steps": parameters["steps"],
+            "cfg": parameters["cfg"], "sampler_name": parameters["sampler_name"], "scheduler": parameters["scheduler"], "denoise": 1.0,
         }},
         "decode": {"class_type": "VAEDecode", "inputs": {"samples": ["sampler", 0], "vae": ["vae", 0]}},
         "save": {"class_type": "SaveImage", "inputs": {"images": ["decode", 0], "filename_prefix": f"studio/{request['job_id']}"}},
@@ -201,7 +270,7 @@ def build_image_workflow(payload: dict, reference_image_names: list[str] | None 
         graph["resize"] = {"class_type": "ImageScale", "inputs": {"image": ["reference", 0], "upscale_method": "bicubic",
                             "width": request["width"], "height": request["height"], "crop": "center"}}
         graph["latent"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["resize", 0], "vae": ["vae", 0]}}
-        graph["sampler"]["inputs"]["denoise"] = Z_IMAGE_EDIT_DENOISE
+        graph["sampler"]["inputs"]["denoise"] = parameters["denoise"]
     return graph
 
 

@@ -109,6 +109,8 @@ class JobWorker:
         if mode in IMAGE_MODES:
             if use_audio:
                 raise ProviderError("生图任务不支持原声参考，请重新创建任务")
+            if job.get("image_parameters") is not None:
+                result["image_parameters"] = json.loads(job["image_parameters"])
             if references:
                 result["reference_images_base64"] = [self.upload_base64(value, "image") for value in references]
             return result

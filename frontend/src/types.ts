@@ -16,6 +16,7 @@ export interface Job {
   gpu: string;
   workflow: string;
   workflow_label: string;
+  image_parameters: ImageParameters | null;
   is_benchmark: boolean;
   seed: number;
   input_id: string | null;
@@ -60,6 +61,17 @@ export interface ImageSizeOptions {
   alignment: number; min_pixels: number; max_pixels: number; max_side: number; max_ratio: number; default_size: number;
   levels: string[]; ratios: string[];
   sizes: Record<string, Record<string, { width: number; height: number }>>;
+}
+
+export interface ImageParameters {
+  steps: number; cfg: number; sampler_name: string; scheduler: string;
+  shift?: number; denoise?: number; negative_prompt?: string;
+}
+
+export interface ImageParameterOptions {
+  defaults: Record<'text-image' | 'image-edit', ImageParameters>;
+  samplers: string[]; schedulers: string[];
+  limits: Record<string, { min: number; max: number; step: number }>;
 }
 
 export interface StudioStatus {

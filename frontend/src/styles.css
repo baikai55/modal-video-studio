@@ -187,9 +187,12 @@ button svg, a svg { flex-shrink: 0; }
 .advanced-content { padding: 0 0 12px; }
 .advanced-content label { display: block; font-size: 12px; color: #6e6d69; margin-bottom: 8px; }
 .advanced-content label > span { color: #8f8e8a; margin-left: 4px; }
-.advanced-content input, .duration-field input { width: 100%; padding: 10px 11px; border: 1px solid #e3e2de; border-radius: 6px; background: #fdfcf8; font-size: 12px; color: #565551; }
+.advanced-content input, .advanced-content select, .advanced-content textarea, .duration-field input { width: 100%; min-width: 0; padding: 10px 11px; border: 1px solid #e3e2de; border-radius: 6px; background: #fdfcf8; font: inherit; font-size: 12px; color: #565551; }
 .advanced-content input::placeholder { color: #878682; }
 .advanced-content p { color: #83827e; font-size: 11px; margin-bottom: 0; line-height: 1.7; }
+.image-parameter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 10px; margin-bottom: 14px; }
+.image-negative-field textarea { display: block; resize: vertical; line-height: 1.7; }
+.advanced-content .image-parameter-hint { margin: 0 0 14px; }
 .form-error { display: flex; gap: 7px; align-items: flex-start; padding: 10px 11px; border: 1px solid #efd8cf; border-radius: 6px; background: #fff7f3; color: #ac5941; font-size: 12px; line-height: 1.7; margin: 12px 0; }
 .form-error svg { flex-shrink: 0; margin-top: 1px; }
 .generate-button { width: 100%; height: 44px; position: relative; font-size: 13px; }
@@ -337,6 +340,8 @@ button svg, a svg { flex-shrink: 0; }
 .result-panel .detail-properties { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .detail-properties dt { color: #8c8b87; font-size: 11px; margin-bottom: 7px; }
 .detail-properties dd { color: #72716d; font-size: 12px; margin: 0; overflow-wrap: anywhere; }
+.detail-properties .detail-negative-prompt { grid-column: 1 / -1; }
+.detail-negative-prompt dd { white-space: pre-wrap; }
 .detail-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .detail-actions .primary-button, .detail-actions .secondary-button { font-size: 12px; min-height: 39px; }
 .delete-dialog { padding: 34px 28px 28px; }
@@ -439,7 +444,7 @@ button svg, a svg { flex-shrink: 0; }
   .preset-spec { font-size: 12px; }
   .preset-description { font-size: 12px; }
   .advanced-options summary { font-size: 12px; }
-  .advanced-content label, .advanced-content input, .duration-field input { font-size: 13px; }
+  .advanced-content label, .advanced-content input, .advanced-content select, .advanced-content textarea, .duration-field input { font-size: 13px; }
   .advanced-content p { font-size: 12px; }
   .generate-button { height: 47px; font-size: 13px; }
   .generation-note { font-size: 12px; }

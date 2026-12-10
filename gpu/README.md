@@ -2,7 +2,7 @@
 
 默认使用 **MiniMax H3 基础 FL2VA / Ref2VA，Comfy-Org pruned INT8 ConvRot，20 步**。文生、单张首帧图生和首尾帧使用官方 `MiniMaxH3ImageToVideo`；多图参考、动作迁移和视频编辑使用官方 `MiniMaxH3ReferenceToVideo`。输出带模型生成音频的 H.264 MP4。这里调用本地权重，不调用 MiniMax/海螺生成 API。
 
-文生图使用通义开源 **Z-Image 基础版 BF16**，固定 30 步、CFG 4、`res_multistep` / `simple`、AuraFlow shift 3，负向描述为空。图片编辑接单图 img2img：LoadImage → ImageScale → VAEEncode → 原采样器，denoise 固定 0.55，不是多图指令编辑。使用现有 ComfyUI 内置节点，提示词原样传入。两套生图模型接受服务端解析后的具体 width/height，自动、8 种比例、自定义尺寸规则见根目录 README；每条生成一张 PNG。真实生成、部署及显卡实测范围见 `docs/STATE.md`。[官方模型说明](https://huggingface.co/Tongyi-MAI/Z-Image) · [ComfyUI 官方工作流](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image.json)
+文生图使用通义开源 **Z-Image 基础版 BF16**，默认 30 步、CFG 4、`res_multistep` / `simple`、AuraFlow shift 3，负向描述默认为空。图片编辑接单图 img2img：LoadImage → ImageScale → VAEEncode → 原采样器，denoise 默认 0.55，不是多图指令编辑。两套生图模型可通过 `image_parameters` 修改步数、CFG、采样器与调度器；Z-Image 还接受负面提示词、shift，以及仅用于图片编辑的 denoise。H3-Image 默认 Euler/simple/6 步/CFG1，负向条件保持官方的零条件，没有温度或 img2img 重绘强度参数。参数范围及模型限制见 `docs/API.md`，没有自动重试生成。使用现有 ComfyUI 内置节点，提示词原样传入。两套生图模型接受服务端解析后的具体 width/height，自动、8 种比例、自定义尺寸规则见根目录 README；每条生成一张 PNG。真实生成、部署及显卡实测范围见 `docs/STATE.md`。[官方模型说明](https://huggingface.co/Tongyi-MAI/Z-Image) · [ComfyUI 官方工作流](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/image_z_image.json)
 
 六种生成模式与可选原声参考已实现并上线。首尾帧、Ref2VA 两图＋视频＋配对声音各完成一条 768×512 真实 GPU 预览验收。2026-12-02追加L40S、H100各五种Ref2VA工作流的1344×768、243帧对照；声音相似度、每种参考模式的独立质量评估、新增竖屏/方形/1080p及15秒生成尚未验收。验收素材、成片观察及边界见 `docs/STATE.md`。
 
@@ -149,7 +149,7 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 .\.venv\Scripts\python.exe -m modal run -m gpu.modal_app::prepare_image_models --workflow h3-image
 ```
 
-`workflow="h3-image"` 仅支持 H100，文生图使用 `mode="text-image"`，图片参考与编辑使用 `mode="image-edit"`，最多 16 张参考图。固定 Euler / simple / 6 步 / CFG 1，不加载提示词扩写模型；参考图按顺序对应 `<Picture 1>` 等标签。提供约 4 MP 和原生约 16 MP 的尺寸，具体见根目录 README。
+`workflow="h3-image"` 仅支持 H100，文生图使用 `mode="text-image"`，图片参考与编辑使用 `mode="image-edit"`，最多 16 张参考图。默认 Euler / simple / 6 步 / CFG 1，可通过 `image_parameters` 调整；不加载提示词扩写模型，参考图按顺序对应 `<Picture 1>` 等标签。提供约 4 MP 和原生约 16 MP 的尺寸，具体见根目录 README。
 
 原 H3 视频与 Z-Image 保留 ComfyUI `1332fabfcc507aa7c548cd5152071ed494c207e8`；H3-Image 使用独立目录中的 ComfyUI 0.45.0，固定 commit `989d93d0d968e704c589ce0146bb18c77f6b50cc`。同一 GPU 运行镜像包含两份源码，共用已有 Torch 与依赖；两版 requirements 仅工作流模板包版本不同，此处直接构建 API 图，无需新增模板包。仍使用同一个 `VideoWorker`，一次只启动一个 ComfyUI 进程，切模型时先停止原进程。
 

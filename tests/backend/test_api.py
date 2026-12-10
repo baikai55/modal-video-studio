@@ -195,7 +195,7 @@ def test_chunked_body_cannot_bypass_actual_request_limit(api):
     client, _ = api
     login(client)
     response = client.post(
-        "/api/jobs", content=iter([b"x" * 9000, b"y" * 9000]),
+        "/api/jobs", content=iter([b"x" * 33000, b"y" * 33000]),
         headers={"Content-Type": "application/json", "Transfer-Encoding": "chunked"},
     )
     assert response.status_code == 413

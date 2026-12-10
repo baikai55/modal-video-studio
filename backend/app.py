@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
-from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, validate_image_size, auto_image_size
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, image_parameter_options, normalize_image_parameters, validate_image_size, auto_image_size
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -100,6 +100,7 @@ class JobBody(BaseModel):
     height: StrictInt | None = None
     workflow: str = ORIGINAL
     gpu: str | None = None
+    image_parameters: dict[str, object] | None = None
     duration_seconds: Annotated[StrictInt, Field(ge=MIN_DURATION_SECONDS, le=MAX_DURATION_SECONDS)] = DEFAULT_DURATION_SECONDS
     seed: Annotated[StrictInt, Field(ge=0, le=2147483647)] | None = None
     input_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
@@ -114,6 +115,10 @@ class JobBody(BaseModel):
         self.mode = self.mode or ("image" if self.input_id else "text")
         validate_workflow(self.workflow, self.mode)
         validate_selection(self.mode, self.input_id, self.end_input_id, self.reference_image_ids, self.reference_video_id, workflow=self.workflow)
+        if self.mode in IMAGE_MODES:
+            self.image_parameters = normalize_image_parameters(self.workflow, self.mode, self.image_parameters)
+        elif self.image_parameters is not None:
+            raise ValueError("视频任务不支持生图参数")
         presets = image_presets(self.workflow) if self.mode in IMAGE_MODES else PRESETS
         if self.mode in IMAGE_MODES and self.preset_id == "image-custom":
             validate_image_size(self.workflow, self.width, self.height)
@@ -221,7 +226,12 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
         elif request.url.path.startswith("/api/share-keys"):
             message = "备注需1–80个字符，Key需4–128个非空白字符；修改时请填写至少一项"
         else:
-            message = "请求参数无效，请检查描述、生成方式、素材组合、预设和种子范围"
+            message = "请求参数无效，请检查描述、生成方式、素材组合、预设、种子和生图参数范围"
+            for error in exc.errors():
+                reason = error.get("ctx", {}).get("error")
+                if isinstance(reason, ValueError) and str(reason).startswith(("生图参数", "当前模型或模式不支持这些生图参数", "负面提示词", "视频任务不支持生图参数")):
+                    message = str(reason)
+                    break
         return JSONResponse({"detail": message}, status_code=422)
 
     @app.exception_handler(Exception)
@@ -440,6 +450,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             workflows.append({"id": key, "label": label, "modes": modes})
         return {"presets": PRESETS, "image_presets": IMAGE_PRESETS, "h3_image_presets": H3_IMAGE_PRESETS,
                 "image_size_options": {key: image_size_options(key) for key in IMAGE_WORKFLOWS}, "model": settings.model, "workflows": workflows,
+                "image_parameter_options": {key: image_parameter_options(key) for key in IMAGE_WORKFLOWS},
                 "gpus": settings.selectable_gpus, "default_gpu": settings.gpu}
 
     @app.get("/api/usage", dependencies=admin)
@@ -622,12 +633,12 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                 preset = {"width": width, "height": height, "fps": 1}
             connection.execute(
                 """INSERT INTO jobs(id,status,prompt,preset_id,seed,input_id,created_at,width,height,num_frames,fps,
-                mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id,workflow,gpu)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                mode,end_input_id,reference_image_ids,reference_video_id,reference_video_use_audio,share_key_id,workflow,gpu,image_parameters)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job_id, "queued", body.prompt, body.preset_id, seed, body.input_id, now(),
                  preset["width"], preset["height"], 1 if is_image else frames_for_duration(body.duration_seconds), preset["fps"], body.mode,
                  body.end_input_id, json.dumps(body.reference_image_ids), body.reference_video_id, int(body.reference_video_use_audio),
-                 identity["share_key_id"], body.workflow, gpu),
+                 identity["share_key_id"], body.workflow, gpu, json.dumps(body.image_parameters) if is_image else None),
             )
             database.record_usage(connection, connection.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
         return public_job(database.job(job_id))

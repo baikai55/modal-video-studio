@@ -11,8 +11,8 @@ WORKFLOWS = {
     "sage-fp8": "FP8 · 20 步 · SageAttention",
     "turbo-int8": "INT8 · 四步 Turbo · SageAttention",
     "turbo-fp8": "FP8 · 四步 Turbo · SageAttention",
-    "z-image": "Z-Image · BF16 · 30 步",
-    "h3-image": "MiniMax H3-Image · INT8 · 6 步",
+    "z-image": "Z-Image · BF16",
+    "h3-image": "MiniMax H3-Image · INT8",
 }
 TURBO = {"turbo-int8", "turbo-fp8"}
 FP8 = {"sage-fp8", "turbo-fp8"}

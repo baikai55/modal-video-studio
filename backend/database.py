@@ -10,7 +10,7 @@ from typing import Iterator
 from .config import Settings
 from .measurements import clean_metrics
 from .generation import model_for_mode, reference_ids, selected_uploads
-from gpu.image_workflow import IMAGE_MODES
+from gpu.image_workflow import IMAGE_MODES, normalize_image_parameters
 from gpu.options import WORKFLOWS, ORIGINAL
 
 
@@ -96,6 +96,7 @@ class Database:
                 "jobs": {"mode": "TEXT", "end_input_id": "TEXT",
                          "workflow": "TEXT NOT NULL DEFAULT 'original'", "gpu": "TEXT",
                          "is_benchmark": "INTEGER NOT NULL DEFAULT 0",
+                         "image_parameters": "TEXT",
                          "reference_image_ids": "TEXT NOT NULL DEFAULT '[]'", "reference_video_id": "TEXT",
                          "reference_video_use_audio": "INTEGER NOT NULL DEFAULT 0",
                          "share_key_id": "TEXT REFERENCES share_keys(id)"},
@@ -215,6 +216,9 @@ def public_job(row: dict) -> dict:
     result["is_benchmark"] = bool(row.get("is_benchmark"))
     done = row["status"] == "succeeded"
     is_image = result["mode"] in IMAGE_MODES
+    result["image_parameters"] = normalize_image_parameters(
+        result["workflow"], result["mode"], json.loads(row["image_parameters"]) if row.get("image_parameters") is not None else None,
+    ) if is_image else None
     result["output_type"] = "image" if is_image else "video"
     result["image_url"] = f"/api/jobs/{row['id']}/image" if done and is_image else None
     result["video_url"] = f"/api/jobs/{row['id']}/video" if done and not is_image else None

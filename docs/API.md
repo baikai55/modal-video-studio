@@ -25,6 +25,8 @@
 
 `image_presets` 与 `h3_image_presets` 各保留 11 档旧图片预设，num_frames/fps=1。新增 `image_size_options`，键为 z-image / h3-image，每项返回 `{alignment,min_pixels,max_pixels,max_side,max_ratio,default_size,levels:string[],ratios:string[],sizes:Record<level,Record<ratio,{width,height}>>}`。网页图片尺寸使用自动、按比例、自定义，视频仍使用下面九档预设。
 
+`image_parameter_options` 同样以 z-image / h3-image 为键，各项返回 `{defaults:Record<"text-image"|"image-edit",ImageParameters>,samplers:string[],schedulers:string[],limits:Record<parameter,{min,max,step}>}`。默认值、可选项和范围由共享图片模块提供，网页按模型与模式显示实际可用参数。
+
 尺寸限制：Z-Image 按 16 网格、总像素 262,144–4,194,304；H3-Image 按 32 网格、总像素 262,144–16,809,984。最长边 8192，最大宽高比 3:1。比例表参考 GPT Image Playground 的 8 种比例，Z 支持 1K/2K，H3 支持 1K/2K/4K；H3 实际宽高按最近的 32 倍数规整，半格向上。完整规则见 README。
 
 | preset_id | 输出尺寸 |
@@ -43,7 +45,7 @@
 
 网页按横屏、竖屏、方形三个 Tab 展示规格，分别为四档、四档和一档；规格卡片为两列，方形单卡占满一行。所选规格决定当前 Tab，沿用作品参数时同步恢复方向。
 
-H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16、30 步，支持 text-image/image-edit，编辑为单图重绘、denoise=0.55，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot、Euler/simple/6 步/CFG1，支持 text-image/image-edit，仅接受 H100。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
+H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16，默认30步，支持 text-image/image-edit，编辑为单图重绘、默认denoise=0.55，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot，默认Euler/simple/6步/CFG1，支持 text-image/image-edit，仅接受 H100。生图采样参数可按下文修改。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
 
 网页选项名称后追加用户确认的质量/速度备注：原版为“质量较高 · 速度慢”，Sage INT8 与 Sage FP8 为“质量较高 · 速度中等”，两种四步 Turbo 为“质量较低 · 速度快”。不适用时把“需参考模式”并入同一括号。备注仅用于前端选择，不改变 API 标签、工作流 ID 或保存的任务参数；质量和速度为现有样片的相对描述，FP8 与 INT8 的具体快慢随显卡变化。
 
@@ -66,6 +68,12 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 新增可选字段包括 `mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"|"text-image"|"image-edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（Z 图片编辑恰好 1 张，H3 图片编辑 1–16 张，视频最多 4 张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
 
 文生图提交 `{prompt,preset_id:string,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu}`。preset_id 可为旧固定 ID、`image-auto` 或 `image-custom`。`image-custom` 必须另传 `width` / `height` JSON 整数，按模型校验；其它 preset 不接受实际宽高。文生图不传视频时长或素材字段，拒绝带入素材及非默认视频时长。任务保存在同一队列中，num_frames/fps 为1，输出类型由 mode 确定。
+
+生图请求可另传 `image_parameters` 对象。两套模型均支持 `steps`（1–100 的 JSON 整数）、`cfg`（0–100）、`sampler_name` 与 `scheduler`（来自规格接口的固定版本 ComfyUI 选项）。Z-Image 还支持 `shift`（0–100）、`negative_prompt`（最多 2000 字符文本），且仅 image-edit 接受 `denoise`（0–1）。拒绝字符串数字、布尔值、非有限值、未知字段及模型/模式不支持的参数，返回 422；视频请求不能带入该对象。省略对象或其中字段时采用对应模型与模式的明确默认值：Z 为 30/CFG4/res_multistep/simple/shift3/空负面提示词，编辑 denoise=0.55；H3 为 6/CFG1/euler/simple。H3 负向条件仍为零条件，去噪强度固定1，不接受负面提示词、shift或denoise；两套流程均没有temperature参数。
+
+`POST /api/jobs` 请求体上限为 64 KiB，包含分块请求，容纳同时达到字符上限的正负提示词及 JSON Unicode 转义；各字段的校验范围保持上述限制。
+
+创建时将完整生图参数作为 JSON 保存到新增的 `jobs.image_parameters` 可空 TEXT 字段，详情与沿用参数使用同一份值。旧记录保持该字段 NULL，图片响应根据当时固定工作流返回准确默认值；旧队列传参仍省略该字段，保留已完成任务的参数指纹。
 
 `image-auto` 文生图返回模型推荐方形；编辑时服务端在校验图 1 的归属、类型与文件后读取保存宽高，Z-Image 沿用宽高并在超出最大总像素时等比缩小，按 16 网格向下规整；H3-Image 把短边限制到 1024–2048 并按 32 网格规整。解析后的实际 width/height 保存到现有 jobs 字段，GPU 不接收自动或比例标识。无效比例或像素范围返回 422，不自动重试。
 
@@ -101,7 +109,7 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 Job 字段：`id,owner_name,status,prompt,preset_id,seed,input_id,created_at,started_at,completed_at,width,height,num_frames,fps,error,video_url,download_url,metrics,gpu,workflow,workflow_label,is_benchmark`。owner_name为所属 Key 的当前备注，管理员作品为“管理员”。workflow_label为工作流的显示名称；is_benchmark标识已导入的实测对照，不能由任务创建请求指定。旧任务显卡从原用量台账补齐，工作流为original，原计价快照保留。
 status: queued / starting / running / recovering / succeeded / failed / cancelled。
 metrics 为 null 或 `{generation_seconds?:number,total_seconds?:number,output_bytes?:number,startup_seconds?:number,other_seconds?:number,is_cold_start?:boolean,container_id?:string}`，不得伪装成本实测。generation_seconds 包含模型加载；startup_seconds 仅为本次 ComfyUI 进程启动。
-Job 新增 `output_type:"image"|"video"` 和 `image_url:string|null`。成功的图片任务提供 image_url，video_url 为 null。成功的视频任务提供 video_url，image_url 为 null。两类成功任务均提供 download_url，未成功时三个 URL 均为 null。model 按工作流与模式返回 Z-Image、MiniMax H3-Image 或原有 H3 视频模型名称。输入种类由 mode 及素材字段决定，旧记录按原有规则推断。
+Job 新增 `output_type:"image"|"video"`、`image_url:string|null` 和 `image_parameters:ImageParameters|null`。图片任务返回完整采样参数，视频为null。成功的图片任务提供 image_url，video_url 为 null。成功的视频任务提供 video_url，image_url 为 null。两类成功任务均提供 download_url，未成功时三个 URL 均为 null。model 按工作流与模式返回 Z-Image、MiniMax H3-Image 或原有 H3 视频模型名称。输入种类由 mode 及素材字段决定，旧记录按原有规则推断。
 
 ## Modal worker（由后端适配）
 
@@ -109,6 +117,8 @@ App 默认名 `modal-video-studio`；Volume 默认名 `modal-video-studio-output
 Class `VideoWorker`，method `generate`：接收单个 dict，字段 `job_id,prompt,width,height,num_frames,fps,seed,image_base64?`。
 v2补充`mode`、`end_image_base64?`、`reference_images_base64?:string[]`、`reference_video_base64?:string`、`reference_video_use_audio?:boolean`，匹配上述六种模式。另支持显式`gpu`与`workflow`；后端按每条任务选择L40S或H100，沿用现有单执行器队列。旧无mode请求继续兼容。同一Worker按任务选择FL2VA或Ref2VA，Ref2VA使用`ref_image_size="match"`；默认官方20步基础分支，只有显式选择Turbo才使用固定四步LoRA。GPU再次验证上传素材与本地规范视频，拒绝文件路径和URL输入。
 生图调用同一个 `VideoWorker.generate`，字段为 `job_id,prompt,width,height,seed,mode:"text-image",workflow:"z-image"|"h3-image",gpu?`。参数再次校验，生成 PNG；H3-Image 必须显式提供 gpu="H100"。切换图片与视频模型时，在同一容器停止旧 ComfyUI 进程并启动所需模型。
+
+图片调用新增可选 `image_parameters`，沿用与网站相同的模型/模式校验和默认值。参数直接进入既有 KSampler、Z 的 ModelSamplingAuraFlow 与负面文本编码节点；H3 保留官方参考图 conditioning。任务指纹包含显式提交的完整参数，不同参数不能复用同一任务 ID。
 
 H3-Image 使用同一方法，`mode="text-image"|"image-edit"`、`workflow="h3-image"`、`gpu="H100"`，图片编辑增加 `reference_images_base64:string[]`（1–16 张，顺序保持）。同一运行镜像保留原 ComfyUI，并包含 H3-Image 专用的固定 0.45.0 源码目录，按任务只启动一个进程。输出、恢复取回、访问权限及用量计价沿用图片合同，model 返回 MiniMax H3-Image。
 完成返回 `{output_path:string,metrics:{generation_seconds:number,total_seconds:number,output_bytes:number},resource_usage?:object}`，output_path 为输出 Volume 内的 `{job_id}.png` 或 `{job_id}.mp4`。

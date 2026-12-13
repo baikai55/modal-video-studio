@@ -13,6 +13,7 @@ import warnings
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
+from gpu.image_workflow import MAX_PROMPT_LENGTH
 from gpu.options import FP8, TURBO, ORIGINAL, validate_workflow
 
 COMFY_COMMIT = "1332fabfcc507aa7c548cd5152071ed494c207e8"
@@ -82,8 +83,8 @@ def validate_payload(payload: Any, profile: str = "base") -> dict[str, Any]:
     if not isinstance(payload["job_id"], str) or not JOB_ID.fullmatch(payload["job_id"]):
         raise ValueError("任务编号无效")
     prompt = payload["prompt"]
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
-        raise ValueError("提示词需要 1–2000 个字符")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT_LENGTH:
+        raise ValueError(f"提示词需要 1–{MAX_PROMPT_LENGTH} 个字符")
     for name in ("width", "height", "num_frames", "fps", "seed"):
         if type(payload[name]) is not int:
             raise ValueError(f"{name} 必须是整数")

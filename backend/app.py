@@ -23,7 +23,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from .config import PRESETS, Settings
-from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, image_presets, image_size_options, image_parameter_options, normalize_image_parameters, validate_image_lora_references, validate_image_size, auto_image_size
+from gpu.image_workflow import IMAGE_MODE, IMAGE_MODES, IMAGE_PRESETS, H3_IMAGE_PRESETS, IMAGE_WORKFLOW, IMAGE_WORKFLOWS, H3_IMAGE_WORKFLOW, MAX_IMAGE_REFERENCE_IMAGES, MAX_PROMPT_LENGTH, image_presets, image_size_options, image_parameter_options, normalize_image_parameters, validate_image_lora_references, validate_image_size, auto_image_size
 from gpu.options import ALL_MODES, ORIGINAL, REFERENCE_WORKFLOWS, WORKFLOWS, validate_workflow
 from .billing import BillingReader
 from .database import Database, now, public_job, referenced_upload_ids
@@ -39,6 +39,7 @@ COOKIE_NAME = "mvs_session"
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 MIN_SHARE_KEY_LENGTH = 4
 MAX_SHARE_KEY_LENGTH = 128
+MEDIA_CACHE_CONTROL = "private, no-cache, must-revalidate"
 logger = logging.getLogger("modal_video_studio.api")
 
 
@@ -94,7 +95,7 @@ class ShareKeyPatchBody(BaseModel):
 
 class JobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    prompt: str = Field(min_length=1, max_length=2000)
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     preset_id: str = Field(min_length=1, max_length=40)
     width: StrictInt | None = None
     height: StrictInt | None = None
@@ -203,7 +204,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
                 except ValueError:
                     return JSONResponse({"detail": "请求长度无效"}, status_code=400)
                 if too_large:
-                    return JSONResponse({"detail": "请求内容过大：图片最多 10 MiB，视频最多 50 MiB，描述最多 2000 字"}, status_code=413)
+                    return JSONResponse({"detail": f"请求内容过大：图片最多 10 MiB，视频最多 50 MiB，描述最多 {MAX_PROMPT_LENGTH} 字"}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
@@ -215,7 +216,7 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
         )
         if request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
         elif response.headers.get("content-type", "").startswith("text/html"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
@@ -749,13 +750,27 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
             raise HTTPException(404, "作品文件已不存在")
         return path
 
+    def inline_media_response(path: Path, media_type: str, request: Request) -> Response:
+        response = FileResponse(path, media_type=media_type, content_disposition_type="inline",
+                                headers={"Cache-Control": MEDIA_CACHE_CONTROL}, stat_result=path.stat())
+        if_none_match = request.headers.get("if-none-match")
+        if if_none_match is not None:
+            unchanged = any(tag.strip().removeprefix("W/") in {"*", response.headers["etag"]}
+                            for tag in if_none_match.split(","))
+        else:
+            unchanged = request.headers.get("if-modified-since") == response.headers["last-modified"]
+        if unchanged:
+            return Response(status_code=304, headers={name: response.headers[name]
+                            for name in ("cache-control", "etag", "last-modified")})
+        return response
+
     @app.get("/api/jobs/{job_id}/video", dependencies=auth)
-    def play_video(job_id: str, identity: dict = Depends(require_auth)):
-        return FileResponse(output_file(job_id, identity, image=False), media_type="video/mp4", content_disposition_type="inline")
+    def play_video(job_id: str, request: Request, identity: dict = Depends(require_auth)):
+        return inline_media_response(output_file(job_id, identity, image=False), "video/mp4", request)
 
     @app.get("/api/jobs/{job_id}/image", dependencies=auth)
-    def view_image(job_id: str, identity: dict = Depends(require_auth)):
-        return FileResponse(output_file(job_id, identity, image=True), media_type="image/png", content_disposition_type="inline")
+    def view_image(job_id: str, request: Request, identity: dict = Depends(require_auth)):
+        return inline_media_response(output_file(job_id, identity, image=True), "image/png", request)
 
     @app.post("/api/jobs/{job_id}/use-as-input", dependencies=auth, status_code=201)
     def use_as_input(job_id: str, identity: dict = Depends(require_auth)):

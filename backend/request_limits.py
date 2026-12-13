@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from starlette.responses import JSONResponse
 
-JOB_REQUEST_MAX_BYTES = 64 * 1024
+JOB_REQUEST_MAX_BYTES = 128 * 1024
 
 
 class RequestLimitMiddleware:

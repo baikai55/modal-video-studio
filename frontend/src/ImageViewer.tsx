@@ -126,6 +126,5 @@ export default function ImageViewer({ src, alt, onClose }: { src: string; alt: s
       {failed ? <p role="alert">图片加载失败，请关闭后重新打开。</p> : <img ref={picture} src={src} alt={alt} draggable={false}
         style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} onError={() => setFailed(true)} />}
     </div>
-    <p className="image-viewer-hint">电脑滚轮缩放 · 手机双指缩放 · 放大后拖动查看</p>
   </div>, document.body);
 }

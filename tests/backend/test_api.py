@@ -195,7 +195,7 @@ def test_chunked_body_cannot_bypass_actual_request_limit(api):
     client, _ = api
     login(client)
     response = client.post(
-        "/api/jobs", content=iter([b"x" * 33000, b"y" * 33000]),
+        "/api/jobs", content=iter([b"x" * 66000, b"y" * 66000]),
         headers={"Content-Type": "application/json", "Transfer-Encoding": "chunked"},
     )
     assert response.status_code == 413
@@ -232,7 +232,7 @@ def test_job_success_range_download_and_delete(settings):
         video = client.get(job["video_url"], headers={"Range": "bytes=0-11"})
         assert video.status_code == 206
         assert video.content == VIDEO[:12]
-        assert video.headers["cache-control"] == "no-store"
+        assert video.headers["cache-control"] == "private, no-cache, must-revalidate"
         assert "attachment" in client.get(job["download_url"]).headers["content-disposition"]
         assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 409
         assert client.delete(f"/api/jobs/{job['id']}").status_code == 200

@@ -87,7 +87,7 @@ def test_fast_is_explicit_eight_steps_and_rejects_image():
 
 @pytest.mark.parametrize("updates", [
     {"job_id": "../escape"}, {"job_id": "x/y"}, {"job_id": "x\\y"},
-    {"prompt": "  "}, {"prompt": "x" * 2001}, {"seed": True}, {"seed": -1},
+    {"prompt": "  "}, {"prompt": "x" * 5001}, {"seed": True}, {"seed": -1},
     {"seed": 2147483648}, {"width": 960.0}, {"num_frames": 121},
     {"num_frames": 107}, {"fps": 30}, {"width": 1920, "height": 1088},
     {"image_base64": ""}, {"image_base64": 5}, {"arbitrary_workflow": {}},

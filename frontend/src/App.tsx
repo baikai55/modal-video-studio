@@ -20,6 +20,7 @@ import { SHARE_KEY_MIN_LENGTH, SHARE_KEY_MAX_LENGTH, type GenerationMode, type I
 const activeStatuses: JobStatus[] = ['queued', 'starting', 'running', 'recovering'];
 const WORKS_PAGE_SIZE = 30;
 const MAX_JOBS_PER_REQUEST = 100;
+const MAX_PROMPT_LENGTH = 5000;
 const WORKFLOW_NOTES: Record<string, string> = {
   original: '质量较高 · 速度慢',
   'sage-int8': '质量较高 · 速度中等',
@@ -326,7 +327,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     const end = promptInput.current?.selectionEnd ?? start;
     const insertion = `${start > 0 && !/\s$/.test(prompt.slice(0, start)) ? ' ' : ''}${tag} `;
     const updated = prompt.slice(0, start) + insertion + prompt.slice(end);
-    if (updated.length > 2000) { setFormError('描述最多 2000 字，请留出空间后再插入参考标签。'); return; }
+    if (updated.length > MAX_PROMPT_LENGTH) { setFormError(`描述最多 ${MAX_PROMPT_LENGTH} 字，请留出空间后再插入参考标签。`); return; }
     setPrompt(updated);
     window.requestAnimationFrame(() => { promptInput.current?.focus(); promptInput.current?.setSelectionRange(start + insertion.length, start + insertion.length); });
   }
@@ -647,8 +648,8 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
             }}><Layers3 size={13} />用这张图作参考 · 不固定首帧<ArrowRight size={13} /></button></div>}
 
             <div className="form-field prompt-field">
-              <div className="field-label"><label htmlFor="prompt">{mode === 'image-edit' ? '描述要保留和修改的内容' : mode === 'text' || isImageGeneration ? '描述你想看到的画面' : '描述动作、镜头与声音'}</label><span>{prompt.length}<span className="muted-divider"> / </span>2000</span></div>
-              <textarea id="prompt" ref={promptInput} value={prompt} maxLength={2000} onChange={event => setPrompt(event.target.value)}
+              <div className="field-label"><label htmlFor="prompt">{mode === 'image-edit' ? '描述要保留和修改的内容' : mode === 'text' || isImageGeneration ? '描述你想看到的画面' : '描述动作、镜头与声音'}</label><span>{prompt.length}<span className="muted-divider"> / </span>{MAX_PROMPT_LENGTH}</span></div>
+              <textarea id="prompt" ref={promptInput} value={prompt} maxLength={MAX_PROMPT_LENGTH} onChange={event => setPrompt(event.target.value)}
                 placeholder={modeInfo(mode).example}
                 rows={7} disabled={submitting} />
               <p className="input-hint"><Sparkles size={12} />{mode === 'image-edit' ? workflow === 'z-image'
@@ -806,7 +807,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       </div>
 
       <div id="works-panel" className="works-page" hidden={page !== 'works'}>
-        <section className="gallery-panel" aria-label="作品与生成任务">
+        {page === 'works' && <section className="gallery-panel" aria-label="作品与生成任务">
           <div className="gallery-heading"><div><h1>{worksTitle}<span className="count-label">{jobs.length}</span></h1><p>{isAdmin ? '查看你的作品和朋友通过分享 Key 创建的作品。' : '保存每一次灵感成形的瞬间。'}</p></div><button type="button" className="icon-button refresh-button" aria-label="刷新作品" title="刷新作品" onClick={() => void refresh(true)} disabled={refreshing}><RefreshCw size={17} className={refreshing ? 'spin' : ''} /></button></div>
           {loadError && <div className="notice-banner error-banner" role="alert"><CircleAlert size={18} /><span>{loadError}</span><button className="text-button" onClick={() => void refresh(true)} disabled={refreshing}>重新连接<RefreshCw size={14} className={refreshing ? 'spin' : ''} /></button></div>}
           <div className="gallery-toolbar"><div className="filter-tabs" role="group" aria-label="筛选作品">
@@ -828,7 +829,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
 
           {activeCount > 0 && <div className="queue-note"><Clock3 size={14} /><span>任务状态自动更新。等待模型启动和生成期间，无需一直停留在此页面。</span></div>}
           {!loading && jobs.length > 0 && <div className="gallery-footnote"><span>{isAdmin ? '管理员可管理全部作品' : '作品仅你和管理员可见'}</span>{status && status.output_bytes > 0 && <span>已保存 {fileSize(status.output_bytes)}</span>}</div>}
-        </section>
+        </section>}
       </div>
 
       {isAdmin && <div id="usage-panel" hidden={page !== 'usage'}>
@@ -865,6 +866,18 @@ function StatusBadge({ status }: { status: JobStatus }) {
 function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onUseImage, onDelete }: {
   job: Job; now: number; busy: boolean; onOpen: () => void; onCancel: () => void; onReuse: () => void; onUseImage: (target: ImageUse) => void; onDelete: () => void;
 }) {
+  const preview = useRef<HTMLButtonElement>(null);
+  const [previewVisible, setPreviewVisible] = useState(false);
+  useEffect(() => {
+    if (job.status !== 'succeeded' || (!job.image_url && !job.video_url) || !preview.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      setPreviewVisible(true);
+      observer.disconnect();
+    });
+    observer.observe(preview.current);
+    return () => observer.disconnect();
+  }, [job.status, job.image_url, job.video_url]);
   const active = activeStatuses.includes(job.status);
   const elapsed = job.started_at ? (now - new Date(job.started_at).getTime()) / 1000 : null;
   const mode = jobMode(job);
@@ -873,9 +886,9 @@ function JobCard({ job, now, busy, onOpen, onCancel, onReuse, onUseImage, onDele
   const imageCount = materials.filter(item => item.upload.kind !== 'video').length;
   const videoCount = materials.filter(item => item.upload.kind === 'video').length;
   return <article className={`work-card ${active ? 'work-active' : ''}`}>
-    <button className="work-preview" onClick={onOpen} aria-label={`查看作品：${job.prompt.slice(0, 40)}`}>
-      {job.status === 'succeeded' && job.image_url ? <img src={job.image_url} alt={job.prompt} loading="lazy" /> : job.status === 'succeeded' && job.video_url ? <>
-        <video src={`${job.video_url}#t=0.1`} muted playsInline preload="metadata" aria-hidden="true" />
+    <button ref={preview} className="work-preview" onClick={onOpen} aria-label={`查看作品：${job.prompt.slice(0, 40)}`}>
+      {job.status === 'succeeded' && job.image_url ? previewVisible && <img src={job.image_url} alt={job.prompt} loading="lazy" /> : job.status === 'succeeded' && job.video_url ? <>
+        {previewVisible && <video src={`${job.video_url}#t=0.1`} muted playsInline preload="metadata" aria-hidden="true" />}
         <span className="preview-play"><Play size={20} fill="currentColor" strokeWidth={0} /></span>
         <span className="duration-label">{clipDuration(job)}</span>
       </> : <div className={`pending-preview ${job.status === 'failed' ? 'preview-failed' : ''}`}>

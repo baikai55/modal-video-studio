@@ -63,7 +63,7 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 - `GET /api/uploads/{id}`根据素材类型返回图片或MP4，均需登录，视频支持Range。返回错误不泄露探针原始日志、用户路径或凭据。
 
 ## 任务
-- 视频任务通过 `POST /api/jobs` JSON `{prompt:string,preset_id:string,duration_seconds?:integer,seed:number|null,input_id:string|null}` 创建，返回 Job，HTTP 201。视频 preset_id 必须是上表九个视频 ID 之一。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames，历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。prompt 1–2000 字符，seed 0–2147483647，最多排队 5 个。
+- 视频任务通过 `POST /api/jobs` JSON `{prompt:string,preset_id:string,duration_seconds?:integer,seed:number|null,input_id:string|null}` 创建，返回 Job，HTTP 201。视频 preset_id 必须是上表九个视频 ID 之一。duration_seconds默认5，必须为5–15之间的JSON整数，拒绝小数、字符串、布尔值及越界值。根据填写值计算并保存实际num_frames，历史任务保持原帧数，沿用参数按已保存帧数恢复原整数时长。图片与视频任务的 prompt 均为 1–5000 字符，任务 JSON 请求体最多 128 KiB；seed 0–2147483647，最多排队 5 个。
 
 新增可选字段包括 `mode:"text"|"image"|"keyframes"|"reference"|"motion"|"edit"|"text-image"|"image-edit"`、`end_input_id:string|null`、`reference_image_ids:string[]`（Z 图片编辑恰好 1 张，H3 图片编辑 1–16 张，视频最多 4 张）、`reference_video_id:string|null`、`reference_video_use_audio:boolean`（默认false）。
 
@@ -71,7 +71,7 @@ H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAtten
 
 生图请求可另传 `image_parameters` 对象。两套模型均支持 `steps`（1–100 的 JSON 整数）、`cfg`（0–100）、`sampler_name` 与 `scheduler`（来自规格接口的固定版本 ComfyUI 选项）。Z-Image 还支持 `shift`（0–100）、`negative_prompt`（最多 2000 字符文本），且仅 image-edit 接受 `denoise`（0–1）。拒绝字符串数字、布尔值、非有限值、未知字段及模型/模式不支持的参数，返回 422；视频请求不能带入该对象。省略对象或其中字段时采用对应模型与模式的明确默认值：Z 为 30/CFG4/res_multistep/simple/shift3/空负面提示词，编辑 denoise=0.55；H3 为 6/CFG1/euler/simple。H3 负向条件仍为零条件，去噪强度固定1，不接受负面提示词、shift或denoise；两套流程均没有temperature参数。
 
-`image_parameters.loras` 可提交 `[{id:string,strength:number}]`，省略或空列表表示不启用 LoRA。每项必须且仅包含这两个字段，强度为 0–2 的有限 JSON 数字；拒绝未知 ID、重复选择、字符串数字、布尔值、模型或模式不匹配。目录由 `/api/presets` 的 `image_parameter_options[workflow].loras` 提供，包含名称、说明、触发词、试用强度、支持模式和最少参考图数；强度范围在 `lora_strength_limits`。Z 可选 `z-realism`（写实增强）与 `z-hands`（手部优化）；H3 可选 `h3-people-realism`（人像写实）与仅 image-edit 的 `h3-pose-transfer`（普通姿态迁移，至少两张图，图1姿势、图2目标人物）。触发词由用户自行写入画面描述，不自动改写提示词。
+`image_parameters.loras` 可提交 `[{id:string,strength:number}]`，省略或空列表表示不启用 LoRA。每项必须且仅包含这两个字段，强度为 0–2 的有限 JSON 数字；拒绝未知 ID、重复选择、字符串数字、布尔值、模型或模式不匹配。目录由 `/api/presets` 的 `image_parameter_options[workflow].loras` 提供，包含名称、说明、触发词、试用强度、支持模式和最少参考图数；强度范围在 `lora_strength_limits`。Z 可选 `z-realism`（写实增强）、`z-hands`（手部优化）与 `z-nsfw-master`（NSFW）；H3 可选 `h3-people-realism`（人像写实）、`h3-anatomy`（NSFW）与仅 image-edit 的 `h3-pose-transfer`（普通姿态迁移，至少两张图，图1姿势、图2目标人物）。触发词由用户自行写入画面描述，不自动改写提示词。
 
 ```json
 {"image_parameters":{"loras":[{"id":"z-realism","strength":0.6},{"id":"z-hands","strength":0.6}]}}
@@ -109,6 +109,8 @@ LoRA 列表和强度保存在既有 `jobs.image_parameters` JSON 中，详情与
 - `GET /api/jobs/{id}/image` → 登录保护的 PNG 图片。
 - `GET /api/jobs/{id}/download` → 登录保护的附件 PNG 或 MP4，文件类型与原任务一致。
 - `POST /api/jobs/{id}/use-as-input` → Upload，HTTP 201。仅允许访问已成功的图片作品，复制并规范为当前登录者拥有的独立图片素材，计入上传配额。前端按所选用途进入对应表单，用户填写描述再提交。后续删除原图片作品不会删除这份素材。
+
+图片与视频的内联媒体响应使用 `Cache-Control: private, no-cache, must-revalidate`，仅允许浏览器私有缓存。复用前仍检查登录、作品权限、状态和文件存在性，再按 ETag 或 Last-Modified 验证，未变化返回无文件正文的 304。视频未缓存的范围仍由 Range 请求读取。其它 API 和附件下载继续使用 no-store。
 
 该复制接口适用于两套模型的文生图和图片编辑作品。前端按用户点击的“作视频参考”“作首帧”或“编辑图片”，分别将返回的素材放入 reference 的 reference_image_ids、image 的 input_id、或 image-edit 的 reference_image_ids。均清空描述等待手动提交；图片编辑默认沿用原图片工作流，使用自动尺寸，可切换 Z-Image / H3-Image。H3-Image 使用 H100，Z-Image 可使用 L40S / H100。
 

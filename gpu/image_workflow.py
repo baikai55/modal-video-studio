@@ -18,6 +18,7 @@ IMAGE_TEXT_ENCODER = "qwen_3_4b_z_image_abliterated_v1.safetensors"
 H3_IMAGE_TEXT_ENCODER = "qwen3vl_32b_h3_ultra_uncensored_heretic_int8_convrot.safetensors"
 H3_IMAGE_COMFY_COMMIT = "989d93d0d968e704c589ce0146bb18c77f6b50cc"
 MAX_IMAGE_REFERENCE_IMAGES = 16
+MAX_PROMPT_LENGTH = 5000
 IMAGE_PRESETS = tuple(
     {"id": preset_id, "label": label, "width": width, "height": height,
      "num_frames": 1, "fps": 1, "description": description}
@@ -78,6 +79,13 @@ IMAGE_LORAS = {
             "source_filename": "【Z-Image】手部优化 _ 手部细节 Z-Image-Hands-LoRA_V2.safetensors",
             "filename": "z-image-hands-v2.safetensors", "size": 170127328,
         },
+        "z-nsfw-master": {
+            "label": "NSFW", "description": "",
+            "trigger": "", "default_strength": 0.7,
+            "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
+            "repo": "qqnyanddld/nsfw-z-image-lora", "revision": "0e952ed5331c093eeb3092c4bbee8f970976ed28",
+            "source_filename": "lora-nsfw1.safetensors", "filename": "z-nsfw-master.safetensors", "size": 621346936,
+        },
     },
     H3_IMAGE_WORKFLOW: {
         "h3-people-realism": {
@@ -93,6 +101,13 @@ IMAGE_LORAS = {
             "modes": (IMAGE_EDIT_MODE,), "min_reference_images": 2,
             "repo": "Z4z3/Minimax-H3-Image-Pose-Transfer-Lora", "revision": "fade0973a1a8532f2a46e35e1c04e534a9cff956",
             "source_filename": "minimax-h3-image_pose-transfer_v2.safetensors", "filename": "h3-image-pose-transfer-v2.safetensors", "size": 298292984,
+        },
+        "h3-anatomy": {
+            "label": "NSFW", "description": "全身与中景构图的私密解剖细节；作者建议 16MP、8MP 为下限，2K 预设约 4MP 低于建议范围。",
+            "trigger": "", "default_strength": 0.7,
+            "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
+            "repo": "fdfsde/h3-image-lora-mirror", "revision": "eea8633fc84365edc730ef9a2c3ef425e693e20d",
+            "source_filename": "h3i_female_anatomy_v2.safetensors", "filename": "h3-anatomy.safetensors", "size": 310168376,
         },
     },
 }
@@ -271,8 +286,8 @@ def validate_image_payload(payload: object) -> dict:
         raise ValueError("参考图片内容无效或超过大小限制")
     if not isinstance(payload["job_id"], str) or not IMAGE_JOB_ID.fullmatch(payload["job_id"]):
         raise ValueError("任务编号无效")
-    if not isinstance(payload["prompt"], str) or not payload["prompt"].strip() or len(payload["prompt"]) > 2000:
-        raise ValueError("提示词需要 1–2000 个字符")
+    if not isinstance(payload["prompt"], str) or not payload["prompt"].strip() or len(payload["prompt"]) > MAX_PROMPT_LENGTH:
+        raise ValueError(f"提示词需要 1–{MAX_PROMPT_LENGTH} 个字符")
     if any(type(payload[name]) is not int for name in ("width", "height", "seed")):
         raise ValueError("尺寸和种子必须是整数")
     validate_image_size(workflow, payload["width"], payload["height"])

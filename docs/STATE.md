@@ -2,6 +2,48 @@
 
 ## 当前阶段
 
+### 2026-12-13 · 人体解剖 LoRA 接入（已部署，实测完成）
+
+经 Civitai / Hugging Face API 调研后，为两套模型各接入一条人体结构与私密解剖 LoRA：Z-Image 的 `z-nsfw-master`（NSFW Master 的 Z-Image Turbo 训练版，取 `qqnyanddld/nsfw-z-image-lora` 的 `lora-nsfw1.safetensors`，621,346,936 字节，rank 128 / alpha 128；与 Alex995647 镜像的 `NSFW_master_ZIT_000017532.safetensors` 为同一文件，SHA256 相同）；H3-Image 的 `h3-anatomy`（imb101 的 Female Anatomy v2，Civitai 3062815/3490230，经 `fdfsde/h3-image-lora-mirror` 直取 `h3i_female_anatomy_v2.safetensors`，310,168,376 字节，SHA256 与 Civitai 官方文件一致，208个投影键结构与姿态迁移一致）。两条均无触发词、试用强度 0.7、支持文生图与编辑、无需参考图，只改 `gpu/image_workflow.py` 的 `IMAGE_LORAS` 和文档，不改 `models.py`、`modal_app.py` 或前端；准备与生成流程按表循环，新条目自动纳入。落选：ero404（风格）、NSFW Master fp32 副本、`[MMH3] Anatomy Reveal`（揭衣概念）。
+
+分辨率核对：H3 私密解剖作者建议 16MP 最佳、8MP 为下限；本项目 H3 2K 预设约 4MP（2048×2048 为 4.19MP）低于建议、4K 预设约 16.8MP 达标、自定义 4K 约 8MP 达下限。该限制只写入 LoRA 说明，未做程序化门控。
+
+本地通过 `work/check-anatomy-loras.py` 共 48 项离线检查：两条目全字段与固定值、`/api/presets` 目录暴露、文生/编辑归一化与参考图校验、跨模型 ID 拒绝、`LoraLoaderModelOnly` 链式接线与单节点接线、`image_weights` 的 LoRA ID 校验分支。未下载权重、未调用 Modal 或 GPU；两份 LoRA 的实际加载、画质与显存效果均未实测，结构核对不构成画质保证。
+
+部署（同日）：追溯确认原部署链路即在网站容器内执行——容器镜像自带 modal CLI 1.6.3（后端依赖）、`env_file: .env` 注入 MODAL_TOKEN_ID/SECRET 与 MODAL_SAGE_IMAGE_ID、`Dockerfile.runtime` 的 `COPY gpu/ /app/gpu/` 提供完整源码；宿主机 root/ubuntu 均无 CLI 或安装缓存痕迹。部署前队列为空（44 条全 succeeded），SQLite 一致性备份、`.env` 与源码打包在 `/opt/modal-video-studio/backups/anatomy-loras-20261213-01`，旧镜像标签 `modal-video-studio:before-anatomy-loras-20261213-01`。`deploy.ps1` 上传重建网站后，用最小上下文（`FROM modal-video-studio:local` + `COPY --chown=10001:10001 gpu/ /app/gpu/`）打覆盖层补全完整 gpu 包（原生 Dockerfile 只拷 3 个文件），`docker compose up -d app` 后健康检查通过、容器内 modal 1.6.3 与全套 MODAL_* 环境变量就绪。容器内 `python3 -m modal deploy -m gpu.modal_app` 3.2 秒完成，四个函数全部更新；随后 `prepare_image_models` 依次跑 z-image 与 h3-image，两条新 LoRA 于 09:50 落盘模型卷 `models/loras/`：`z-nsfw-master.safetensors` 621,346,936 字节、`h3-anatomy.safetensors` 310,168,376 字节，与源文件精确一致。容器内 `image_parameter_options` 验证两个工作流各返回 3 条 LoRA，新条目 ID、标签、强度 0.7 正确。实际出图（加载、画质、显存、2K/4K 分辨率对私密解剖 LoRA 的效果）仍待网站实测；本轮未提交或推送 Git。
+
+实测（同日）：浏览器登录网站，临时分享 Key 提交 3 条文生图任务后清理。Z-Image 1024×1024 · `z-nsfw-master` 强度 0.7 出图严重变形（身体拉伸、比例崩），系 Turbo 训练 LoRA 加载到 Base BF16 模型的不匹配症状；降强度至 0.3 后人物比例正常、画质干净。H3-Image 2880×2880（8.3MP 达作者 8MP 下限）· `h3-anatomy` 强度 0.7 出图完美，人物比例锐利、LoRA 加载干净。标签从"人体与解剖补全"/"私密解剖补全"统一改为"NSFW"，Z-Image 描述清空，H3 描述保留分辨率提示；`gpu/README.md` 与 `docs/API.md` 同步。Z-Image 的 NSFW Master 在 Base 模型上 0.3 为安全强度上限（0.7 会变形），H3 的 Female Anatomy v2 与图像底座匹配、0.7 无问题。临时分享 Key、3 条测试任务及输出文件已清理，数据库恢复 44 条原始任务与 1 个原始分享 Key。
+
+### 2026-12-12 · 作品详情媒体缓存（已部署，浏览器传输量待核对）
+
+用户反馈列表预览加载后，点击详情又重新读取媒体。直接审查和用户提供的 HAR 确认，原 API 中间件对图片、视频也强制设置 `Cache-Control: no-store`，浏览器不能保存响应以供详情复用。内联图片、视频现使用 `private, no-cache, must-revalidate`，由浏览器保存文件并在复用前验证；服务端先执行原有登录、归属、任务状态和文件存在性检查，再按 FileResponse 的 ETag / Last-Modified 判断，未变化返回无正文的 304。支持单个、弱及多个 ETag，If-None-Match 优先于 If-Modified-Since；其它 API 和附件下载继续 no-store，视频 Range / If-Range 沿用既有行为。
+
+本轮在既有 work/image-edit-check-data 开发数据库执行直接相关的现有 Range / 下载 / 删除检查，并核对完整 200、各类条件请求的 304、文件变化后 200、视频 Range / If-Range，以及其它 API 和下载 no-store。未登录 401、跨 Key 404、删除后 404 均先于缓存验证；本轮记录及文件已清理，开发库恢复原状。改动空白检查通过，没有新增测试文件、依赖、验证数据库或后台服务，前端沿用上轮已通过构建的资源。
+
+仅更新 Oracle 网站后端及相关源码说明，复用既有镜像依赖。源码、配置及 SQLite 备份在 `/opt/modal-video-studio/backups/media-cache-20261212-01`，旧镜像为 `modal-video-studio:before-media-cache-20261212-01`。部署前及切换前确认队列为空；部署后健康检查通过、worker_enabled=true，43 条作品及 47 条用量记录保留。本轮未部署 Modal 或调用 GPU，未提交或推送 Git。
+
+Edge 独立标签实际观察到两条 10.125 秒视频的列表预览仅缓冲约 1.2 秒，不能把预览出现视为整段下载完成；视频详情正常完整播放至 ended=true，最终缓冲覆盖 0–10.125 秒。打开开发者网络面板时，浏览器工具无法确认当前网址是否允许访问，停止了浏览器操作；图片从列表到详情/大图的真实缓存命中，以及视频已缓存片段的传输量尚未核对。不能承诺所有点击完全没有网络请求：未缓存范围仍需正常读取，旧 no-store 响应也不能在部署后直接复用。
+
+### 2026-12-12 · 页面读取与作品预加载（已部署）
+
+用户提供的 `video.yueming.uk.har` 包含 25 个请求：13 个视频同时开始加载，实际传输合计 6,300,430 字节，部分接收耗时约 38–55 秒；随后四轮 `/status`、`/presets`、`/jobs` 共 12 次请求均在浏览器 blocked 阶段停留约 30 秒，send/wait/receive 为零、响应状态为 0。视频使用同一 HTTP/2 连接。该证据说明这批 API 请求在发送前阻塞，不能把它们当作后端处理了 30 秒；仅凭 HAR 尚不能确定浏览器与代理链路阻塞的全部原因。同期网站容器健康、无重启或 OOM，服务器本机健康请求约 1.6–1.9 毫秒。
+
+直接审查确认隐藏的作品页仍挂载视频，所有视频卡片都会立即 preload metadata。仅修改前端 App：作品列表在进入作品页时挂载，离开后卸载；图片和视频预览由 IntersectionObserver 在首次进入可见区域时加载。保留原有真实预览、详情、播放、下载、队列刷新与错误提示，以及工作台表单草稿；没有调整 API 超时或新增重试、依赖、接口和服务。
+
+TypeScript/Vite 构建和改动空白检查通过。Edge 新标签打开工作台时作品媒体为 0；桌面作品页显示 30 张卡片、14 条视频，仅已进入视口的 3 条视频挂载。390×844 下重新进入作品页只挂载可见的 2 条视频，图片和视频详情入口可用；返回工作台后作品媒体为 0，核对草稿保留。页面没有超时横幅，临时视口已还原、核对草稿已清空，原浏览器标签与草稿未刷新。
+
+网站前端已部署，复用现有镜像依赖，资源为 `index-C569vz_u.js`。配置、SQLite 和前端备份在 `/opt/modal-video-studio/backups/page-loading-20261212-01`；部署前确认队列为空，部署后健康检查通过、worker_enabled=true，43 条作品和 47 条用量记录保留。本轮未调用或部署 Modal/GPU，未新增测试文件或验证环境；没有完整复现 HAR 当时的网络阻塞条件，不承诺消除任意网络下的超时。
+
+### 2026-12-11 · 大图提示与提示词上限（已部署）
+
+移除详情大图下方“电脑滚轮缩放 · 手机双指缩放 · 放大后拖动查看”的文字及对应样式，上方缩放比例、适应窗口和关闭按钮保留。图片与视频的正向提示词上限统一由 2000 提升至 5000 字符，前端计数、输入和参考标签插入、后端请求模型、两套生图及视频 GPU 参数校验同步更新；Z-Image 负面提示词仍为最多 2000 字符。任务 JSON 请求体上限配套提升至 128 KiB，以容纳长 Unicode 文本及负面提示词。
+
+本轮 TypeScript/Vite 构建、17 项现有离线 GPU 参数/工作流检查通过。离线核对 1、2001、5000 字符的后端模型和两套生图的文生/编辑、视频工作流接线，原文透传；空白及 5001 字符拒绝。正向 5000、负向 2000 个补充平面 Unicode 字符的转义 JSON 共 84,133 字节，分块请求完整通过现有请求体中间件；132,000 字节的分块请求返回 413。复用已有依赖和 work/image-edit-check-data 开发数据库，没有新增测试文件、依赖或验证服务。
+
+Oracle 与 Modal 校验代码已部署，Modal 仅执行部署注册，未调用生成或模型准备函数。网站复用既有镜像依赖，配置与 SQLite 备份在 `/opt/modal-video-studio/backups/prompt-viewer-20261211-01`；部署前确认队列为空，部署后健康接口返回 `status=ok`、`worker_enabled=true`，41 条作品和 44 条用量记录保留。Edge 新标签实际输入 5000 字符显示“5000 / 5000”；复用既有图片作品，在桌面及 390×844 手机视口确认下方提示移除、上方工具栏保留，关闭大图后详情仍在。视口已还原，原有浏览器标签与草稿未刷新。
+
+提高上限本身不增加短提示词的计算量；实际文本变长可能增加文本编码和采样的耗时。本轮未做长提示词的 GPU 耗时、显存或生成效果实测，手机真机双指体验也未测。
+
 ### 2026-12-10 · 素材与作品配额提升（已部署）
 
 全站上传素材（规范化图片和参考视频）与生成作品（图片和视频）的两项独立配额，由各 1 GiB 提升至各 3 GiB，即各 3,221,225,472 字节。后端默认值、根目录 `.env.example` 与当前使用说明同步更新；继续通过 `MVS_MAX_UPLOAD_STORAGE_BYTES`、`MVS_MAX_STORAGE_BYTES` 分别配置。单图片上传 10 MiB、参考视频上传 50 MiB、单作品 500 MiB 的限制沿用原值。

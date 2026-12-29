@@ -164,7 +164,7 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 | --- | --- | --- | --- |
 | Z-Image | [写实增强](https://huggingface.co/suayptalha/Z-Image-Turbo-Realism-LoRA) | `Realism` | 0.6 |
 | Z-Image | [手部优化](https://huggingface.co/o3oyilin/Z-Image-Hands-LoRA_V2) | 作者未提供 | 0.6 |
-| Z-Image | [NSFW](https://huggingface.co/qqnyanddld/nsfw-z-image-lora) | 作者未提供 | 0.7 |
+| Z-Image | [NSFW](https://huggingface.co/qqnyanddld/nsfw-z-image-lora) | 作者未提供 | 0.3 |
 | H3-Image | [人像写实](https://huggingface.co/fal/MiniMax-H3-Realism-People-LoRA) | `r34l1sm` | 0.7 |
 | H3-Image | [普通姿态迁移](https://huggingface.co/Z4z3/Minimax-H3-Image-Pose-Transfer-Lora) | 不需要 | 1.0 |
 | H3-Image | [NSFW](https://huggingface.co/fdfsde/h3-image-lora-mirror) | 不需要 | 0.7 |

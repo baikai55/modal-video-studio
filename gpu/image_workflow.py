@@ -81,7 +81,7 @@ IMAGE_LORAS = {
         },
         "z-nsfw-master": {
             "label": "NSFW", "description": "推荐强度 0.3；0.7 时身体比例变形。",
-            "trigger": "", "default_strength": 0.7,
+            "trigger": "", "default_strength": 0.3,
             "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
             "repo": "qqnyanddld/nsfw-z-image-lora", "revision": "0e952ed5331c093eeb3092c4bbee8f970976ed28",
             "source_filename": "lora-nsfw1.safetensors", "filename": "z-nsfw-master.safetensors", "size": 621346936,

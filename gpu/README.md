@@ -171,7 +171,7 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 这些强度是本项目试用起点，不是本轮画质实测结论。Z 写实 LoRA 以 Turbo 训练；H3 人像写实以视频训练，其104个注意力投影键与形状均匹配图像底座，但生图效果尚未实测。Z 两份 LoRA 各240个投影通过固定 ComfyUI 的 Z-Image 映射核对；H3 姿态迁移200个投影匹配图像版。姿态迁移只支持图片编辑，至少两张图，图1放普通姿势参考，图2放目标人物。
 
-两份解剖补全同样未经生图实测。Z 的 NSFW Master 取 `qqnyanddld/nsfw-z-image-lora` 的 `lora-nsfw1.safetensors`（rank 128，裸体人体、私密细节与常见姿势一体），以 Turbo 训练、基础版效果待实测；与 Alex995647 镜像里的 `NSFW_master_ZIT_000017532.safetensors` 为同一文件（SHA256 相同）。H3 的私密解剖是 imb101 的 Female Anatomy v2（Civitai 3062815/3490230，208个投影，键结构与姿态迁移一致），经 `fdfsde/h3-image-lora-mirror` 直取，SHA256 与 Civitai 官方文件一致；作者建议 16MP 最佳、8MP 为下限，本项目 H3 的 2K 预设约 4MP、4K 预设约 16.8MP，自定义 4K 约 8MP。
+两份解剖补全同样未经生图实测。Z 的 NSFW Master 取 `qqnyanddld/nsfw-z-image-lora` 的 `lora-nsfw1.safetensors`（rank 128，NSFW 人体、私密细节与常见姿势一体），以 Turbo 训练、基础版效果待实测；与 Alex995647 镜像里的 `NSFW_master_ZIT_000017532.safetensors` 为同一文件（SHA256 相同）。H3 的私密解剖是 imb101 的 Female Anatomy v2（Civitai 3062815/3490230，208个投影，键结构与姿态迁移一致），经 `fdfsde/h3-image-lora-mirror` 直取，SHA256 与 Civitai 官方文件一致；作者建议 16MP 最佳、8MP 为下限，本项目 H3 的 2K 预设约 4MP、4K 预设约 16.8MP，自定义 4K 约 8MP。
 
 仓库、固定 revision、源文件名和字节数集中在 `gpu/image_workflow.py` 的 `IMAGE_LORAS`。现有 `prepare_image_models` CPU 函数按工作流准备底座与全部 LoRA，保存到已有模型 Volume 的 `models/loras/`，不拉取整个镜像库。生成只校验本任务选中的 LoRA，未选中时保持原工作流；参数限制见 `docs/API.md`。当前真实生成验收范围见 `docs/STATE.md`。
 

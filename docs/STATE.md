@@ -2,6 +2,20 @@
 
 ## 当前阶段
 
+### 2026-12-29 · 去掉视频原版 PyTorch 工作流选项（已部署）
+
+按用户要求把视频工作流“原版 INT8 · 20 步 · PyTorch（质量较高 · 速度慢）”从新任务选项中去掉，默认改用 `sage-int8`（INT8 · 20 步 · SageAttention）。只在 `/api/presets` 展示层隐藏 `original`：`gpu/options.py` 注册表、提交与派发校验、provider 指纹兼容、GPU 缺省和旧任务回放全部不动，API 仍接受 original，无需重新部署 Modal。前端默认工作流改为取第一个可用视频工作流（presets 加载校正、切换生视频、图片转用三处），沿用 original 旧作品时自动换用默认并在提示中说明；显卡可用性判断去掉 original 特例。生产已配置 `MODAL_SAGE_IMAGE_ID`，sage-int8 直接可用；未配置 Sage 镜像的环境视频选项为空，视频生成本就不可用。
+
+文档同步 README、docs/API.md、gpu/README.md 与 docs/DECISIONS.md 第 46 条。
+
+验证：本地离线核对 `/api/presets`（work/check-workflow-options.py，本机 Python 3.13、新装 Pillow 13 与 work/existing-python-deps）：配置 Sage 时视频选项为 sage-int8/sage-fp8/turbo-int8/turbo-fp8 且首个为 sage-int8，未配置时只剩两套生图工作流。现有后端检查 60 项通过，唯一失败仍是本地缺 Modal SDK 的既有账单超时项，与本轮无关。前端 TypeScript/Vite 构建通过，资源 `index-D5n31EC9.js`。
+
+部署：部署前队列为空（44 条全 succeeded，其中 14 条视频为 original）。SQLite 一致性备份、`.env` 与源码在 `/opt/modal-video-studio/backups/workflow-options-20261229-01`，旧镜像 `modal-video-studio:before-workflow-options-20261229-01`。`deploy.ps1` 重建网站后健康检查通过、worker_enabled=true，公网 200 并加载新资源，44 条作品与用量记录保留。本轮未部署 Modal、未调用 GPU。
+
+浏览器核对（临时管理员会话，核对后已删除；数据库另余 2 个既有会话）：工作流下拉只剩 4 种视频工作流且默认选中 sage-int8，文生模式下 FP8/Turbo 标注“需参考模式”并禁用，说明行显示“已接入 4 种工作流”；沿用一条 sage-fp8 作品保持原工作流，沿用一条 original 作品自动换用 sage-int8 并提示“原工作流已换用当前默认”，描述、种子 1657235730 与 H100 显卡照常恢复；图片参考模式下四种工作流全部解禁，切生图默认 z-image 不受影响，切回生视频恢复 sage-int8，“生成视频”按钮可用。控制台错误仅来自浏览器扩展 CSP，与应用无关。
+
+本轮未提交或推送 Git。
+
 ### 2026-12-13 · 人体解剖 LoRA 接入（已部署，实测完成）
 
 经 Civitai / Hugging Face API 调研后，为两套模型各接入一条人体结构与私密解剖 LoRA：Z-Image 的 `z-nsfw-master`（NSFW Master 的 Z-Image Turbo 训练版，取 `qqnyanddld/nsfw-z-image-lora` 的 `lora-nsfw1.safetensors`，621,346,936 字节，rank 128 / alpha 128；与 Alex995647 镜像的 `NSFW_master_ZIT_000017532.safetensors` 为同一文件，SHA256 相同）；H3-Image 的 `h3-anatomy`（imb101 的 Female Anatomy v2，Civitai 3062815/3490230，经 `fdfsde/h3-image-lora-mirror` 直取 `h3i_female_anatomy_v2.safetensors`，310,168,376 字节，SHA256 与 Civitai 官方文件一致，208个投影键结构与姿态迁移一致）。两条均无触发词、试用强度 0.7、支持文生图与编辑、无需参考图，只改 `gpu/image_workflow.py` 的 `IMAGE_LORAS` 和文档，不改 `models.py`、`modal_app.py` 或前端；准备与生成流程按表循环，新条目自动纳入。落选：ero404（风格）、NSFW Master fp32 副本、`[MMH3] Anatomy Reveal`（揭衣概念）。

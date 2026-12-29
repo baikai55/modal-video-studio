@@ -45,9 +45,9 @@
 
 网页按横屏、竖屏、方形三个 Tab 展示规格，分别为四档、四档和一档；规格卡片为两列，方形单卡占满一行。所选规格决定当前 Tab，沿用作品参数时同步恢复方向。
 
-H3 工作流中，`original`为INT8/PyTorch/20步，`sage-int8`为INT8/SageAttention/20步，两者支持全部六种视频生成方式。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 非原版选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16，默认30步，支持 text-image/image-edit，编辑为单图重绘、默认denoise=0.55，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot，默认Euler/simple/6步/CFG1，支持 text-image/image-edit，仅接受 H100。生图采样参数可按下文修改。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
+H3 工作流中，`original`为INT8/PyTorch/20步，不再出现在 `/api/presets` 的视频选项里，但仍被接受、作为 GPU 缺省并继续服务全部历史任务；`sage-int8`为INT8/SageAttention/20步，支持全部六种视频生成方式，是新任务的默认选项。`sage-fp8`为FP8/SageAttention/20步，`turbo-int8`与`turbo-fp8`为对应精度的SageAttention/四步Turbo，后三种仅支持reference/motion/edit。H3 加速选项需要已配置`MODAL_SAGE_IMAGE_ID`，只接受L40S或H100。生图工作流 `z-image` 使用 Z-Image 基础 BF16，默认30步，支持 text-image/image-edit，编辑为单图重绘、默认denoise=0.55，接受 L40S 或 H100；`h3-image` 使用 INT8 ConvRot，默认Euler/simple/6步/CFG1，支持 text-image/image-edit，仅接受 H100。生图采样参数可按下文修改。网页按生图/视频类型显示各自工作流，视频列表按当前生成方式和显卡禁用不适用项。已有选择不适用时保留该选择并明确提示重新选择。
 
-网页选项名称后追加用户确认的质量/速度备注：原版为“质量较高 · 速度慢”，Sage INT8 与 Sage FP8 为“质量较高 · 速度中等”，两种四步 Turbo 为“质量较低 · 速度快”。不适用时把“需参考模式”并入同一括号。备注仅用于前端选择，不改变 API 标签、工作流 ID 或保存的任务参数；质量和速度为现有样片的相对描述，FP8 与 INT8 的具体快慢随显卡变化。
+网页选项名称后追加用户确认的质量/速度备注：Sage INT8 与 Sage FP8 为“质量较高 · 速度中等”，两种四步 Turbo 为“质量较低 · 速度快”。不适用时把“需参考模式”并入同一括号。备注仅用于前端选择，不改变 API 标签、工作流 ID 或保存的任务参数；质量和速度为现有样片的相对描述，FP8 与 INT8 的具体快慢随显卡变化。沿用 `original` 历史作品时，前端自动换用当前默认工作流并在提示中说明。
 
 ## 上传
 - `POST /api/uploads` multipart `file` → `{id:string,url:string,width:number,height:number}`。只接收 PNG/JPEG/WebP，最大 10MiB，解码校验。

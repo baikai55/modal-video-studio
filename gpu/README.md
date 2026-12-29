@@ -179,9 +179,9 @@ GPU class `VideoWorker.generate` 接收 `docs/API.md` 的单个 dict，并返回
 
 网站当前提供L40S和H100。默认部署仍为L40S，H100任务由后端通过`VideoWorker.with_options(gpu="H100!", cpu=4, memory=65536)`选择，CPU/内存实际取网站配置。`MODAL_GPU_TYPE`仍只接受L40S或A100-80GB；不要把H100填入此部署变量。任务按网站单执行器依次提交。
 
-`original`使用INT8/PyTorch/20步；`sage-int8`使用INT8/SageAttention/20步，两者支持全部六种模式。`sage-fp8`使用FP8/SageAttention/20步，`turbo-int8`和`turbo-fp8`使用对应精度、SageAttention及四步Turbo；后三种只支持reference/motion/edit。切换模型或工作流时重启同一worker内的ComfyUI进程。
+`original`使用INT8/PyTorch/20步，GPU 侧仍是缺省工作流并继续服务历史任务，但网站不再把它列为新任务选项；`sage-int8`使用INT8/SageAttention/20步，支持全部六种模式，是新任务的默认选项。`sage-fp8`使用FP8/SageAttention/20步，`turbo-int8`和`turbo-fp8`使用对应精度、SageAttention及四步Turbo；后三种只支持reference/motion/edit。切换模型或工作流时重启同一worker内的ComfyUI进程。
 
-启用 H3 加速选项需复用工作区中已有、与本项目固定ComfyUI/Torch版本匹配且已编译SageAttention的镜像。当前仓库通过镜像ID使用该环境，不包含SageAttention镜像的构建脚本。网站`.env`与Modal部署进程均须设置相同的`MODAL_SAGE_IMAGE_ID`，Modal CLI不会自动读取网站`.env`。未配置时 H3 仅显示原版，GPU也会拒绝 H3 加速请求，Z-Image 独立提供。
+启用 H3 加速选项需复用工作区中已有、与本项目固定ComfyUI/Torch版本匹配且已编译SageAttention的镜像。当前仓库通过镜像ID使用该环境，不包含SageAttention镜像的构建脚本。网站`.env`与Modal部署进程均须设置相同的`MODAL_SAGE_IMAGE_ID`，Modal CLI不会自动读取网站`.env`。未配置时 H3 视频没有可选工作流，GPU也会拒绝 H3 加速请求，Z-Image 独立提供。
 
 ```powershell
 # 填写自己工作区已有的镜像 ID，然后重新部署定义。

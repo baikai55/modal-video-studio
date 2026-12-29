@@ -22,12 +22,16 @@ const WORKS_PAGE_SIZE = 30;
 const MAX_JOBS_PER_REQUEST = 100;
 const MAX_PROMPT_LENGTH = 5000;
 const WORKFLOW_NOTES: Record<string, string> = {
-  original: '质量较高 · 速度慢',
   'sage-int8': '质量较高 · 速度中等',
   'sage-fp8': '质量较高 · 速度中等',
   'turbo-int8': '质量较低 · 速度快',
   'turbo-fp8': '质量较低 · 速度快',
 };
+
+// 原版 PyTorch 工作流不再出现在选项里；新任务默认使用第一个可用的视频工作流。
+function defaultVideoWorkflow(options: WorkflowOption[]) {
+  return options.find(option => !option.modes.some(isImageMode))?.id ?? '';
+}
 const PRESET_TABS = [
   { id: 'landscape', label: '横屏' },
   { id: 'portrait', label: '竖屏' },
@@ -273,7 +277,11 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
         setPresets(presetsResult.value.presets);
         setImageOptions(presetsResult.value.image_size_options);
         setImageParameterOptions(presetsResult.value.image_parameter_options);
-        setWorkflows(presetsResult.value.workflows);
+        const nextWorkflows = presetsResult.value.workflows;
+        setWorkflows(nextWorkflows);
+        // 当前工作流不在选项里时（如历史默认 original），换用第一个视频工作流。
+        setWorkflow(current => nextWorkflows.some(option => option.id === current)
+          ? current : defaultVideoWorkflow(nextWorkflows) || current);
         setGpus(presetsResult.value.gpus);
         setGpu(current => current || presetsResult.value.default_gpu);
         setPresetId(current => presetsResult.value.presets.some(item => item.id === current)
@@ -434,7 +442,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
     setSeed(String(job.seed));
     if (!isImageMode(jobMode(job))) setDuration(String(Math.floor(job.num_frames / job.fps)));
     setMode(jobMode(job));
-    setWorkflow(job.workflow);
+    setWorkflow(job.workflow === 'original' ? defaultVideoWorkflow(workflows) || 'original' : job.workflow);
     setGpu(job.gpu);
     setMaterials(materialsFromJob(job));
     setConfirmExample(false);
@@ -445,7 +453,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       promptInput.current?.focus();
       document.getElementById('composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-    setToast(gpus.includes(job.gpu) ? '已填入这条作品的参数，修改后可再次生成。' : '已填入作品参数。原显卡现不可用，请确认本次显卡。');
+    setToast(`${job.workflow === 'original' && defaultVideoWorkflow(workflows) ? '原工作流已换用当前默认，' : ''}${gpus.includes(job.gpu) ? '已填入这条作品的参数，修改后可再次生成。' : '已填入作品参数。原显卡现不可用，请确认本次显卡。'}`);
   }
 
   async function useGeneratedImage(job: Job, target: ImageUse) {
@@ -455,7 +463,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
       const input = await request<Upload>(`/jobs/${encodeURIComponent(job.id)}/use-as-input`, { method: 'POST' });
       setMaterials(target === 'image' ? { ...emptyMaterials(), input } : { ...emptyMaterials(), images: [input] });
       setMode(target);
-      setWorkflow(target === 'image-edit' ? job.workflow : 'original');
+      setWorkflow(target === 'image-edit' ? job.workflow : defaultVideoWorkflow(workflows) || 'original');
       if (target === 'image-edit') {
         setImageSizeMode('auto');
         setGpu(job.workflow === 'h3-image' ? 'H100' : job.gpu);
@@ -484,7 +492,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   function selectGenerationType(image: boolean) {
     if (image === isImageMode(mode)) return;
     setMode(image ? 'text-image' : 'text');
-    setWorkflow(image ? 'z-image' : 'original');
+    setWorkflow(image ? 'z-image' : defaultVideoWorkflow(workflows) || 'original');
     setFormError('');
     setConfirmExample(false);
   }
@@ -587,7 +595,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
   const validDuration = duration.trim() !== '' && Number.isInteger(durationNumber) && durationNumber >= MIN_DURATION_SECONDS && durationNumber <= MAX_DURATION_SECONDS;
   const displayedWorkflows = workflows.filter(option => isImageGeneration === option.modes.some(isImageMode));
   const availableWorkflows = displayedWorkflows.filter(option => option.modes.includes(mode)
-    && (option.id === 'h3-image' ? gpu === 'H100' : option.id === 'original' || gpu === 'L40S' || gpu === 'H100'));
+    && (option.id === 'h3-image' ? gpu === 'H100' : gpu === 'L40S' || gpu === 'H100'));
   const validWorkflow = availableWorkflows.some(option => option.id === workflow);
   const selectionError = gpus.length && !gpus.includes(gpu) ? '原显卡当前不可用，请选择本次生成的显卡。'
     : workflows.length && !validWorkflow ? '已选工作流不支持当前生成方式或显卡，请重新选择工作流。' : '';
@@ -669,7 +677,7 @@ function Workbench({ identity, onLogout }: { identity: SessionIdentity; onLogout
               <label>工作流<select value={workflow} onChange={event => changeWorkflow(event.target.value)} disabled={submitting || !displayedWorkflows.length}>
                 {!displayedWorkflows.some(option => option.id === workflow) && <option value={workflow} disabled>请重新选择工作流</option>}
                 {displayedWorkflows.map(option => <option key={option.id} value={option.id} disabled={isImageGeneration ? !option.modes.includes(mode) : !availableWorkflows.some(available => available.id === option.id)}>
-                  {option.label}{option.id === 'h3-image' && '（使用 H100）'}{!isImageGeneration && <>（{WORKFLOW_NOTES[option.id]}{!option.modes.includes(mode) ? '；需参考模式' : option.id !== 'original' && gpu !== 'L40S' && gpu !== 'H100' ? '；此显卡不可用' : ''}）</>}
+                  {option.label}{option.id === 'h3-image' && '（使用 H100）'}{!isImageGeneration && <>（{WORKFLOW_NOTES[option.id]}{!option.modes.includes(mode) ? '；需参考模式' : gpu !== 'L40S' && gpu !== 'H100' ? '；此显卡不可用' : ''}）</>}
                 </option>)}
               </select></label>
             </div>

@@ -442,6 +442,10 @@ def create_app(settings: Settings | None = None, provider: Provider | None = Non
     def presets():
         workflows = []
         for key, label in WORKFLOWS.items():
+            # 原版 PyTorch 工作流不再作为新任务选项；注册表保留它，
+            # 历史任务的校验、派发和结果回放仍使用 original。
+            if key == ORIGINAL:
+                continue
             if key not in {ORIGINAL, *IMAGE_WORKFLOWS} and not settings.sage_image_id:
                 continue
             modes = [mode for mode in ALL_MODES if mode != IMAGE_MODE]

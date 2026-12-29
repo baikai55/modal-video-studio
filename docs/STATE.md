@@ -2,6 +2,10 @@
 
 ## 当前阶段
 
+### 2026-12-29 · NSFW LoRA 提示词调优（实测，无代码改动）
+
+H3-Image 第一批全裸提示词出欧美脸、成熟骨感身体（卧姿提示词没写族裔锚点，`figure study`、`skin folds`、`dim boudoir` 等词往欧美写实编辑拉），Z-Image 0.3 两条已达标。换韩系审美提示词（`Korean / early 20s / East Asian facial features / smooth porcelain skin / slim youthful` + 亮柔光）后 H3 四条全部达标。提交注意：H3-Image 必须带 `gpu: H100`，否则 422。h3-anatomy 0.7 与 0.5 同种子对比（站姿 424242、卧姿 424343）：差异细微，0.7 皮肤阴影更真实、0.5 更磨皮，均符合审美；H3 默认 6 步 / cfg 1 为蒸馏参数，未改。新作品 `d134a677` / `a082af8a` / `4f653ffd` / `2db996b5`（8.4MP 自定义尺寸）。Z-Image 保持 z-nsfw-master 0.3 不变。
+
 ### 2026-12-29 · 去掉视频原版 PyTorch 工作流选项（已部署）
 
 按用户要求把视频工作流“原版 INT8 · 20 步 · PyTorch（质量较高 · 速度慢）”从新任务选项中去掉，默认改用 `sage-int8`（INT8 · 20 步 · SageAttention）。只在 `/api/presets` 展示层隐藏 `original`：`gpu/options.py` 注册表、提交与派发校验、provider 指纹兼容、GPU 缺省和旧任务回放全部不动，API 仍接受 original，无需重新部署 Modal。前端默认工作流改为取第一个可用视频工作流（presets 加载校正、切换生视频、图片转用三处），沿用 original 旧作品时自动换用默认并在提示中说明；显卡可用性判断去掉 original 特例。生产已配置 `MODAL_SAGE_IMAGE_ID`，sage-int8 直接可用；未配置 Sage 镜像的环境视频选项为空，视频生成本就不可用。

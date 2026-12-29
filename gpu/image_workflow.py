@@ -80,7 +80,7 @@ IMAGE_LORAS = {
             "filename": "z-image-hands-v2.safetensors", "size": 170127328,
         },
         "z-nsfw-master": {
-            "label": "NSFW", "description": "",
+            "label": "NSFW", "description": "推荐强度 0.3；0.7 时身体比例变形。",
             "trigger": "", "default_strength": 0.7,
             "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
             "repo": "qqnyanddld/nsfw-z-image-lora", "revision": "0e952ed5331c093eeb3092c4bbee8f970976ed28",
@@ -103,7 +103,7 @@ IMAGE_LORAS = {
             "source_filename": "minimax-h3-image_pose-transfer_v2.safetensors", "filename": "h3-image-pose-transfer-v2.safetensors", "size": 298292984,
         },
         "h3-anatomy": {
-            "label": "NSFW", "description": "全身与中景构图的私密解剖细节；作者建议 16MP、8MP 为下限，2K 预设约 4MP 低于建议范围。",
+            "label": "NSFW", "description": "全身与中景构图的私密解剖细节；推荐强度 0.7，0.5 亦可且差异细微；作者建议 16MP、8MP 为下限，2K 预设约 4MP 低于建议范围。",
             "trigger": "", "default_strength": 0.7,
             "modes": (IMAGE_MODE, IMAGE_EDIT_MODE), "min_reference_images": 0,
             "repo": "fdfsde/h3-image-lora-mirror", "revision": "eea8633fc84365edc730ef9a2c3ef425e693e20d",

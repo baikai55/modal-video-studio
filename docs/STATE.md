@@ -2,6 +2,12 @@
 
 ## 当前阶段
 
+### 2026-12-29 · NSFW LoRA 推荐强度提示（已部署）
+
+两条 NSFW LoRA 的 description 加推荐强度，生图参数勾选面板直接可见（用户要求留提示，防长时间不用忘记）：`z-nsfw-master` 描述从空改为"推荐强度 0.3；0.7 时身体比例变形"；`h3-anatomy` 描述在原有分辨率建议前加"推荐强度 0.7，0.5 亦可且差异细微"。试用强度默认值不变（仍 0.7），Z 勾选后仍需手动降到 0.3。`gpu/README.md` 同步把"未经生图实测"改为实测结论（Z 0.7 变形 / 0.3 安全上限；H3 0.7 锐利 / 0.5 差异细微）；`AGENTS.md` 新增约定：文档措辞含蓄、提示词直白大胆。
+
+部署：队列为空（48 条全 succeeded）。直连 SSH 22 端口持续超时（443 直连正常，TCP 握手即失败），在 `~/.ssh/config` 给该主机加 ProxyCommand，经本机 7890 代理 CONNECT 隧道（`~/.ssh/proxy-tunnel.py`，直连恢复后可删）；deploy.ps1 照常完成。备份在 `/opt/modal-video-studio/backups/nsfw-hint-20261229-01`。Modal 未重新部署（description 不参与生成与指纹）。浏览器核对面板两条 NSFW 描述显示通过。
+
 ### 2026-12-29 · NSFW LoRA 提示词调优（实测，无代码改动）
 
 H3-Image 第一批 NSFW 提示词出欧美脸、成熟骨感身体（卧姿提示词没写族裔锚点，`figure study`、`skin folds`、`dim boudoir` 等词往欧美写实编辑拉），Z-Image 0.3 两条已达标。换韩系审美提示词（`Korean / early 20s / East Asian facial features / smooth porcelain skin / slim youthful` + 亮柔光）后 H3 四条全部达标。提交注意：H3-Image 必须带 `gpu: H100`，否则 422。h3-anatomy 0.7 与 0.5 同种子对比（站姿 424242、卧姿 424343）：差异细微，0.7 皮肤阴影更真实、0.5 更磨皮，均符合审美；H3 默认 6 步 / cfg 1 为蒸馏参数，未改。新作品 `d134a677` / `a082af8a` / `4f653ffd` / `2db996b5`（8.4MP 自定义尺寸）。Z-Image 保持 z-nsfw-master 0.3 不变。

@@ -4,7 +4,7 @@
 
 ### 2026-12-29 · NSFW LoRA 提示词调优（实测，无代码改动）
 
-H3-Image 第一批全裸提示词出欧美脸、成熟骨感身体（卧姿提示词没写族裔锚点，`figure study`、`skin folds`、`dim boudoir` 等词往欧美写实编辑拉），Z-Image 0.3 两条已达标。换韩系审美提示词（`Korean / early 20s / East Asian facial features / smooth porcelain skin / slim youthful` + 亮柔光）后 H3 四条全部达标。提交注意：H3-Image 必须带 `gpu: H100`，否则 422。h3-anatomy 0.7 与 0.5 同种子对比（站姿 424242、卧姿 424343）：差异细微，0.7 皮肤阴影更真实、0.5 更磨皮，均符合审美；H3 默认 6 步 / cfg 1 为蒸馏参数，未改。新作品 `d134a677` / `a082af8a` / `4f653ffd` / `2db996b5`（8.4MP 自定义尺寸）。Z-Image 保持 z-nsfw-master 0.3 不变。
+H3-Image 第一批 NSFW 提示词出欧美脸、成熟骨感身体（卧姿提示词没写族裔锚点，`figure study`、`skin folds`、`dim boudoir` 等词往欧美写实编辑拉），Z-Image 0.3 两条已达标。换韩系审美提示词（`Korean / early 20s / East Asian facial features / smooth porcelain skin / slim youthful` + 亮柔光）后 H3 四条全部达标。提交注意：H3-Image 必须带 `gpu: H100`，否则 422。h3-anatomy 0.7 与 0.5 同种子对比（站姿 424242、卧姿 424343）：差异细微，0.7 皮肤阴影更真实、0.5 更磨皮，均符合审美；H3 默认 6 步 / cfg 1 为蒸馏参数，未改。新作品 `d134a677` / `a082af8a` / `4f653ffd` / `2db996b5`（8.4MP 自定义尺寸）。Z-Image 保持 z-nsfw-master 0.3 不变。
 
 ### 2026-12-29 · 去掉视频原版 PyTorch 工作流选项（已部署）
 
